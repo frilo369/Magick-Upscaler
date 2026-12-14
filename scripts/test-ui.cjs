@@ -271,11 +271,11 @@ async function main() {
     await page.waitForSelector(".swatch-mini");
     assert(await hasText(page, ".settings-box", "Minimize to System Tray on Close"), "Tray toggle missing in Settings");
     assert(await hasText(page, ".settings-box", "Ctrl+Alt+U"), "Global hotkey toggle missing in Settings");
-    assert(await hasText(page, ".settings-box", "v3.0.0"), "v3.0.0 label missing in Settings");
+    assert(await hasText(page, ".settings-box", "v3.1.0"), "v3.1.0 label missing in Settings");
     await page.screenshot({ path: path.join(SHOTS, "v3-03-settings.png") });
 
     assert.equal(errors.length, 0, `UI errors observed:\n${errors.join("\n")}`);
-    console.log("v3.0.0 UI verification passed with 0 errors.");
+    console.log("v3.1.0 UI verification passed with 0 errors.");
   } finally {
     if (browser) await browser.close();
     server.close();

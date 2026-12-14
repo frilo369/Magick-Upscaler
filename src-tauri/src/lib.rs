@@ -151,6 +151,11 @@ pub fn run() {
             models::models_delete,
             watch::watch_configure,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Magick Upscaler");
+        .build(tauri::generate_context!())
+        .expect("error while building Magick Upscaler")
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                engine::cancel_all_jobs();
+            }
+        });
 }

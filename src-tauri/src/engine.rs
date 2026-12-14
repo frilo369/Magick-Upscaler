@@ -49,14 +49,26 @@ pub struct GpuInfo {
     pub driver: Option<String>,
 }
 
+static HAS_NVIDIA_SMI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 fn query_nvidia_stats() -> Vec<(String, u64, u64, u32, u32, String)> {
-    let Ok(out) = hidden(Command::new("nvidia-smi").args([
+    if !HAS_NVIDIA_SMI.load(std::sync::atomic::Ordering::Relaxed) {
+        return vec![];
+    }
+    let out = match hidden(Command::new("nvidia-smi").args([
         "--query-gpu=name,memory.total,memory.used,utilization.gpu,temperature.gpu,driver_version",
         "--format=csv,noheader,nounits",
     ]))
     .stdin(Stdio::null())
-    .output() else {
-        return vec![];
+    .output()
+    {
+        Ok(o) => o,
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                HAS_NVIDIA_SMI.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+            return vec![];
+        }
     };
     if !out.status.success() {
         return vec![];
@@ -219,6 +231,17 @@ pub fn cancel_job(id: &str) -> AppResult<()> {
         }
     }
     Ok(())
+}
+
+pub fn cancel_all_jobs() {
+    let list: Vec<_> = running().guard().values().cloned().collect();
+    for job in list {
+        let mut state = job.guard();
+        state.cancelled = true;
+        if let Some(child) = state.child.as_mut() {
+            let _ = child.kill();
+        }
+    }
 }
 
 pub fn gpu_lock() -> &'static Mutex<()> {

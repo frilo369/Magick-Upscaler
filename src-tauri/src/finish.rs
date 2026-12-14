@@ -1136,9 +1136,16 @@ pub fn save_encoded(
     let q_max = quality.clamp(35, 100);
     let mut encoded = encode_image_bytes(img, format, q_max, webp_lossless, png_compression, png_16bit)?;
 
+    let cached_meta = metadata_src.and_then(read_source_meta);
+    let meta_overhead = cached_meta
+        .as_ref()
+        .map(|m| m.icc.as_ref().map_or(0, |b| b.len()) + m.exif.as_ref().map_or(0, |b| b.len()) + 64)
+        .unwrap_or(0);
+
     // Binary search quality when a max file size target (KB) is set on lossy formats
     if let Some(kb) = max_file_size_kb.filter(|&k| k > 0) {
-        let target_bytes = (kb as usize) * 1024;
+        let raw_cap = (kb as usize) * 1024;
+        let target_bytes = raw_cap.saturating_sub(meta_overhead).max((16 * 1024).min(raw_cap));
         let is_lossy_cap = matches!(format, "jpg" | "jpeg" | "avif") || (format == "webp" && !webp_lossless);
         if is_lossy_cap && encoded.len() > target_bytes {
             let mut lo = 35u8;
@@ -1161,59 +1168,57 @@ pub fn save_encoded(
         }
     }
 
-    write_with_meta(&encoded, path, format, metadata_src)
+    write_with_meta(&encoded, path, format, cached_meta)
 }
 
-fn write_with_meta(encoded: &[u8], path: &Path, format: &str, metadata_src: Option<&Path>) -> AppResult<()> {
+fn write_with_meta(encoded: &[u8], path: &Path, format: &str, meta_opt: Option<ExtractedMeta>) -> AppResult<()> {
     let mut final_bytes: Option<Vec<u8>> = None;
-    if let Some(src) = metadata_src {
-        if let Some(meta) = read_source_meta(src) {
-            let raw = Bytes::from(encoded.to_vec());
-            match format {
-                "jpg" | "jpeg" => {
-                    if let Ok(mut jpg) = Jpeg::from_bytes(raw) {
-                        if let Some(icc) = meta.icc {
-                            jpg.set_icc_profile(Some(icc));
-                        }
-                        if let Some(exif) = meta.exif {
-                            jpg.set_exif(Some(exif));
-                        }
-                        let mut out = Vec::new();
-                        if jpg.encoder().write_to(&mut out).is_ok() {
-                            final_bytes = Some(out);
-                        }
+    if let Some(meta) = meta_opt {
+        let raw = Bytes::from(encoded.to_vec());
+        match format {
+            "jpg" | "jpeg" => {
+                if let Ok(mut jpg) = Jpeg::from_bytes(raw) {
+                    if let Some(icc) = meta.icc {
+                        jpg.set_icc_profile(Some(icc));
+                    }
+                    if let Some(exif) = meta.exif {
+                        jpg.set_exif(Some(exif));
+                    }
+                    let mut out = Vec::new();
+                    if jpg.encoder().write_to(&mut out).is_ok() {
+                        final_bytes = Some(out);
                     }
                 }
-                "png" => {
-                    if let Ok(mut png) = Png::from_bytes(raw) {
-                        if let Some(icc) = meta.icc {
-                            png.set_icc_profile(Some(icc));
-                        }
-                        if let Some(exif) = meta.exif {
-                            png.set_exif(Some(exif));
-                        }
-                        let mut out = Vec::new();
-                        if png.encoder().write_to(&mut out).is_ok() {
-                            final_bytes = Some(out);
-                        }
-                    }
-                }
-                "webp" => {
-                    if let Ok(mut wp) = PartsWebP::from_bytes(raw) {
-                        if let Some(icc) = meta.icc {
-                            wp.set_icc_profile(Some(icc));
-                        }
-                        if let Some(exif) = meta.exif {
-                            wp.set_exif(Some(exif));
-                        }
-                        let mut out = Vec::new();
-                        if wp.encoder().write_to(&mut out).is_ok() {
-                            final_bytes = Some(out);
-                        }
-                    }
-                }
-                _ => {}
             }
+            "png" => {
+                if let Ok(mut png) = Png::from_bytes(raw) {
+                    if let Some(icc) = meta.icc {
+                        png.set_icc_profile(Some(icc));
+                    }
+                    if let Some(exif) = meta.exif {
+                        png.set_exif(Some(exif));
+                    }
+                    let mut out = Vec::new();
+                    if png.encoder().write_to(&mut out).is_ok() {
+                        final_bytes = Some(out);
+                    }
+                }
+            }
+            "webp" => {
+                if let Ok(mut wp) = PartsWebP::from_bytes(raw) {
+                    if let Some(icc) = meta.icc {
+                        wp.set_icc_profile(Some(icc));
+                    }
+                    if let Some(exif) = meta.exif {
+                        wp.set_exif(Some(exif));
+                    }
+                    let mut out = Vec::new();
+                    if wp.encoder().write_to(&mut out).is_ok() {
+                        final_bytes = Some(out);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 

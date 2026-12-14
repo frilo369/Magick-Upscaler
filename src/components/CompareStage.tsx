@@ -585,7 +585,7 @@ export function CompareStage({
 
       {maskMode && (
         <div className="mask-bar">
-          <div className="seg" style={{ height: 24 }}>
+          <div className="segmented" style={{ height: 26 }}>
             <button
               className={cx(maskErase && "on")}
               title="Erase AI detail to preserve the original image in brushed areas"

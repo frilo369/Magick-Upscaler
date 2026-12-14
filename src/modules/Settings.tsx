@@ -307,7 +307,7 @@ export function Settings({ engine, onReloadEngine }: { engine: EngineInfo | null
             ))}
           </div>
           <div className="faint" style={{ fontSize: 11.5, marginTop: "auto", paddingTop: 10, borderTop: "1px solid var(--border)" }}>
-            Magick Upscaler v3.0.0 · Powered by 14 local AI models (incl. UniScale Restore), Sequential Chaining,
+            Magick Upscaler v3.1.0 · Powered by 14 local AI models (incl. UniScale Restore), Sequential Chaining,
             Interactive Brush Masking, Magick Auto CV Analyzer, Animated GIF pipeline, and SIMD Linear-Light Finishing. 100% local &amp; offline.
           </div>
         </section>

@@ -210,11 +210,14 @@ export function Studio({
           e.preventDefault();
           runBatch(globalOpts);
         }
+      } else if (e.key === "Delete" && job && job.status !== "running") {
+        e.preventDefault();
+        removeJob(job.key);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [job?.result?.output, jobs.length, busy, globalOpts]);
+  }, [job?.key, job?.status, job?.result?.output, jobs.length, busy, globalOpts]);
 
   // Debounced live finishing preview
   const finishSig = JSON.stringify({

@@ -1529,7 +1529,7 @@ pub async fn upscale_preview(
             let mut img = open_upright(Path::new(&path))?.to_rgba8();
             img = apply_crop_and_transform(img, opts.crop.as_ref(), opts.rotate_deg, opts.flip_h, opts.flip_v);
             let (w, h) = img.dimensions();
-            let side = size.clamp(64, 512).min(w).min(h);
+            let side = size.clamp(64, 512).min(w).min(h).max(1);
             let x = ((cx.clamp(0.0, 1.0) * w as f32) as i64 - side as i64 / 2).clamp(0, (w - side) as i64) as u32;
             let y = ((cy.clamp(0.0, 1.0) * h as f32) as i64 - side as i64 / 2).clamp(0, (h - side) as i64) as u32;
             let mut crop = image::imageops::crop_imm(&img, x, y, side, side).to_image();
@@ -1748,6 +1748,12 @@ pub async fn register_preview_file(path: String) -> AppResult<String> {
     let p = PathBuf::from(&path);
     if !p.is_file() {
         return fail("File not found.");
+    }
+    if !matches!(
+        ext_of(&p).as_str(),
+        "png" | "jpg" | "jpeg" | "jfif" | "webp" | "bmp" | "gif" | "tif" | "tiff" | "avif" | "ico"
+    ) {
+        return fail("Unsupported image file.");
     }
     Ok(register_path(&p))
 }

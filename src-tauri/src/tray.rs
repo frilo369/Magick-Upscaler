@@ -33,7 +33,10 @@ pub fn setup_tray(app: &AppHandle) -> AppResult<()> {
                 show_main(app);
                 let _ = app.emit("magick://quick-clipboard", ());
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                crate::engine::cancel_all_jobs();
+                app.exit(0);
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {

@@ -46,7 +46,7 @@ export function goTab(tab: NavTab) {
 
 export function toast(text: string, kind: "info" | "success" | "error" = "info", durationMs = 3200) {
   const id = uid();
-  useUI.setState((s) => ({ toasts: [...s.toasts.slice(-3), { id, text, kind }] }));
+  useUI.setState((s) => ({ toasts: [...s.toasts.slice(-1), { id, text, kind }] }));
   if (durationMs > 0) {
     setTimeout(() => {
       useUI.setState((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));

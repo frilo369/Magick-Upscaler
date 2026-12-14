@@ -64,7 +64,19 @@ export function Shell({
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let unResize: (() => void) | undefined;
     if (typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__) {
+      const win = getCurrentWindow();
+      win.isMaximized().then(setMaximized).catch(() => {});
+      win
+        .onResized(() => {
+          win.isMaximized().then(setMaximized).catch(() => {});
+        })
+        .then((fn) => {
+          unResize = fn;
+        })
+        .catch(() => {});
+
       getCurrentWebview()
         .onDragDropEvent((ev) => {
           if (ev.payload.type === "enter" || ev.payload.type === "over") {
@@ -84,7 +96,10 @@ export function Shell({
         })
         .catch(() => {});
     }
-    return () => unlisten?.();
+    return () => {
+      unlisten?.();
+      unResize?.();
+    };
   }, []);
 
   const winCall = async (fn: () => Promise<void>) => {
