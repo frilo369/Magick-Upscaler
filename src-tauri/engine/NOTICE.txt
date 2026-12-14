@@ -1,0 +1,23 @@
+Magick Upscaler AI Engine & Model Notices (offline, local GPU execution)
+
+Engine
+  upscayl-bin.exe (+ vcomp140.dll)
+  Upscayl NCNN Vulkan (upscayl/upscayl-ncnn release 20251207-174704)
+  https://github.com/upscayl/upscayl-ncnn
+  See src-tauri/engine/LICENSE for the engine license terms.
+
+Models (src-tauri/engine/models/)
+  realesrgan-x4plus, realesrgan-x4plus-anime, realesr-animevideov3-x2
+      Real-ESRGAN (Xintao Wang et al.), BSD-3-Clause
+  ultrasharp-4x        "4x-UltraSharp" by Kim2091 - CC BY-NC-SA 4.0
+  remacri-4x           "4x Remacri" by FoolhardyVEVO
+  ultramix-balanced-4x "4x UltraMix Balanced" by FoolhardyVEVO
+  upscayl-lite-4x      Lightweight general model packaged by Upscayl
+  high-fidelity-4x     High-Fidelity 4x packaged by Upscayl
+  digital-art-4x       Digital Art 4x packaged by Upscayl
+  4xNomos8kSC          "4xNomos8kSC" by Philip Hofmann (phhofm)
+  4x_NMKD-Siax_200k    "4x_NMKD-Siax_200k" by N00MKRAD (NMKD)
+  4xLSDIRplusC         "4xLSDIRplusC" by Philip Hofmann (phhofm)
+  4xHFA2k              "4xHFA2k" by Philip Hofmann (phhofm)
+
+All models are bundled locally for private, offline, non-commercial personal use.

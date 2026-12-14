@@ -1,0 +1,566 @@
+import { Check, FolderOpen, RotateCcw, Save, ScanEye, Sparkles, Trash2, Wand2 } from "lucide-react";
+import { useState } from "react";
+import { pickSingleFolder } from "../lib/api";
+import { DEFAULT_OPTS, type ModelInfo, type PresetRow, type UpscaleOpts } from "../lib/types";
+import { computeTargetSize, cx, previewFilename } from "../lib/util";
+
+type InspectorTab = "ai" | "pre" | "finish" | "export";
+
+export function Inspector({
+  opts,
+  setOpts,
+  models,
+  presets,
+  onSavePreset,
+  onDeletePreset,
+  hasCachedResult,
+  liveBusy,
+  onSaveRefinish,
+  sampleSize,
+  sampleName,
+  onQuickPreview,
+  onUpscaleOne,
+  busy,
+  jobDone,
+  defaultOutDir,
+}: {
+  opts: UpscaleOpts;
+  setOpts: (p: Partial<UpscaleOpts>) => void;
+  models: ModelInfo[];
+  presets: PresetRow[];
+  onSavePreset: (name: string) => Promise<void>;
+  onDeletePreset: (id: string) => Promise<void>;
+  hasCachedResult: boolean;
+  liveBusy: boolean;
+  onSaveRefinish: () => void;
+  sampleSize: [number, number];
+  sampleName: string;
+  onQuickPreview: () => void;
+  onUpscaleOne: () => void;
+  busy: boolean;
+  jobDone: boolean;
+  defaultOutDir: string;
+}) {
+  const [tab, setTab] = useState<InspectorTab>("ai");
+  const [savingPreset, setSavingPreset] = useState(false);
+  const [presetName, setPresetName] = useState("");
+  const [selectedPresetId, setSelectedPresetId] = useState("");
+
+  const [ow, oh] = computeTargetSize(sampleSize[0], sampleSize[1], opts);
+  const scaleLabel = opts.mode === "custom" ? `${ow}x${oh}` : `${opts.mode}x`;
+
+  const applyPreset = (id: string) => {
+    setSelectedPresetId(id);
+    const p = presets.find((x) => x.id === id);
+    if (!p) return;
+    try {
+      const parsed = JSON.parse(p.optsJson);
+      setOpts({ ...DEFAULT_OPTS, ...parsed });
+    } catch {
+      // Ignore malformed preset JSON
+    }
+  };
+
+  return (
+    <aside className="inspector-pane panel">
+      {/* Recipe Bar */}
+      <div className="row" style={{ gap: 6 }}>
+        <select
+          className="select-native grow"
+          value={selectedPresetId}
+          onChange={(e) => applyPreset(e.target.value)}
+          aria-label="Choose recipe preset"
+        >
+          <option value="">Recipes &amp; Presets…</option>
+          {presets.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.builtin ? `★ ${p.name}` : p.name}
+            </option>
+          ))}
+        </select>
+        <button
+          className="icon-btn sm"
+          title="Save current settings as a preset"
+          onClick={() => setSavingPreset((v) => !v)}
+        >
+          <Save />
+        </button>
+        {selectedPresetId && !presets.find((x) => x.id === selectedPresetId)?.builtin && (
+          <button
+            className="icon-btn sm"
+            title="Delete selected preset"
+            onClick={() => onDeletePreset(selectedPresetId)}
+          >
+            <Trash2 />
+          </button>
+        )}
+      </div>
+
+      {savingPreset && (
+        <div className="row" style={{ gap: 6 }}>
+          <input
+            className="input grow"
+            placeholder="Recipe name…"
+            value={presetName}
+            onChange={(e) => setPresetName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && presetName.trim()) {
+                onSavePreset(presetName.trim()).then(() => {
+                  setPresetName("");
+                  setSavingPreset(false);
+                });
+              }
+            }}
+          />
+          <button
+            className="btn sm primary"
+            disabled={!presetName.trim()}
+            onClick={() =>
+              onSavePreset(presetName.trim()).then(() => {
+                setPresetName("");
+                setSavingPreset(false);
+              })
+            }
+          >
+            Save
+          </button>
+        </div>
+      )}
+
+      {/* 4 Inspector Tabs */}
+      <div className="segmented" style={{ width: "100%", justifyContent: "space-between" }}>
+        <button className={cx(tab === "ai" && "on")} style={{ flex: 1, justifyContent: "center" }} onClick={() => setTab("ai")}>
+          AI &amp; Size
+        </button>
+        <button className={cx(tab === "pre" && "on")} style={{ flex: 1, justifyContent: "center" }} onClick={() => setTab("pre")}>
+          Pre
+        </button>
+        <button className={cx(tab === "finish" && "on")} style={{ flex: 1, justifyContent: "center" }} onClick={() => setTab("finish")}>
+          Finish
+          {hasCachedResult && <span className="badge live" style={{ height: 15, fontSize: 9.5, padding: "0 4px" }}>LIVE</span>}
+        </button>
+        <button className={cx(tab === "export" && "on")} style={{ flex: 1, justifyContent: "center" }} onClick={() => setTab("export")}>
+          Export
+        </button>
+      </div>
+
+      <div className="inspector-scroll">
+        {tab === "ai" && (
+          <>
+            <div className="sec-label">
+              <span>Primary AI Model</span>
+              <span className="badge accent">{models.find((m) => m.id === opts.model)?.nativeScale ?? 4}× Native</span>
+            </div>
+            <div className="col" style={{ gap: 5, maxHeight: 220, overflowY: "auto", paddingRight: 2 }}>
+              {models.map((m) => (
+                <button
+                  key={m.id}
+                  className={cx("model-card-mini", opts.model === m.id && "on")}
+                  onClick={() => setOpts({ model: m.id })}
+                >
+                  <div className="row" style={{ justifyContent: "space-between" }}>
+                    <b style={{ fontSize: 12.5 }}>{m.name}</b>
+                    {opts.model === m.id && <Check size={14} color="var(--accent)" />}
+                  </div>
+                  <span>{m.desc}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="sec-label">
+              <span>Hybrid Model Blending</span>
+              {opts.secondModel && <span className="badge">{Math.round(opts.modelMix * 100)}% Mix</span>}
+            </div>
+            <select
+              className="select-native"
+              value={opts.secondModel ?? ""}
+              onChange={(e) => setOpts({ secondModel: e.target.value || null })}
+            >
+              <option value="">Off (Single Model)</option>
+              {models
+                .filter((m) => m.id !== opts.model)
+                .map((m) => (
+                  <option key={m.id} value={m.id}>
+                    Blend with {m.name}
+                  </option>
+                ))}
+            </select>
+            {opts.secondModel && (
+              <Slider
+                label="Blend Weight (Model 2)"
+                value={opts.modelMix}
+                min={0.05}
+                max={0.95}
+                step={0.05}
+                fmt={(v) => `${Math.round(v * 100)}%`}
+                onChange={(v) => setOpts({ modelMix: v })}
+              />
+            )}
+
+            <div className="sec-label">Output Scale &amp; Target Size</div>
+            <div className="segmented" style={{ width: "100%", justifyContent: "space-between" }}>
+              {(["1.5", "2", "3", "4", "6", "8", "custom"] as const).map((m) => (
+                <button
+                  key={m}
+                  className={cx(opts.mode === m && "on")}
+                  style={{ flex: 1, padding: "0 4px", justifyContent: "center" }}
+                  onClick={() => setOpts({ mode: m })}
+                >
+                  {m === "custom" ? "Custom" : `${m}×`}
+                </button>
+              ))}
+            </div>
+
+            {opts.mode === "custom" && (
+              <div className="col" style={{ gap: 6 }}>
+                <div className="row" style={{ gap: 6 }}>
+                  <input
+                    className="input"
+                    type="number"
+                    min={1}
+                    placeholder="Width"
+                    value={opts.width ?? ""}
+                    onChange={(e) => setOpts({ width: e.target.value ? Number(e.target.value) : null })}
+                  />
+                  <span className="faint">×</span>
+                  <input
+                    className="input"
+                    type="number"
+                    min={1}
+                    placeholder="Height"
+                    value={opts.height ?? ""}
+                    onChange={(e) => setOpts({ height: e.target.value ? Number(e.target.value) : null })}
+                  />
+                </div>
+                <div className="row wrap" style={{ gap: 5 }}>
+                  {[
+                    ["1080p", 1920, 1080],
+                    ["1440p", 2560, 1440],
+                    ["4K", 3840, 2160],
+                    ["8K", 7680, 4320],
+                  ].map(([l, pw, ph]) => (
+                    <button key={String(l)} className="btn sm" onClick={() => setOpts({ width: pw as number, height: ph as number })}>
+                      {l}
+                    </button>
+                  ))}
+                </div>
+                <select
+                  className="select-native"
+                  value={opts.fitMode}
+                  onChange={(e) => setOpts({ fitMode: e.target.value as any })}
+                >
+                  <option value="contain">Contain inside box (keep aspect)</option>
+                  <option value="cover">Cover &amp; center-crop exact size</option>
+                  <option value="stretch">Stretch to exact dimensions</option>
+                </select>
+              </div>
+            )}
+
+            <div className="faint" style={{ fontSize: 11.5 }}>
+              Target: <b style={{ color: "var(--text)" }}>{ow} × {oh}</b> px ({((ow * oh) / 1_000_000).toFixed(1)} MP)
+            </div>
+
+            <label className="toggle-row">
+              <span className="grow">
+                True Multi-Pass AI
+                <small>Runs 2 neural passes for &gt;4× scales</small>
+              </span>
+              <button
+                type="button"
+                className={cx("toggle", opts.multiPass && "on")}
+                onClick={() => setOpts({ multiPass: !opts.multiPass })}
+              />
+            </label>
+            <label className="toggle-row">
+              <span className="grow">
+                Max Quality (TTA 8×)
+                <small>8-way geometric ensemble, ~8× slower</small>
+              </span>
+              <button
+                type="button"
+                className={cx("toggle", opts.tta && "on")}
+                onClick={() => setOpts({ tta: !opts.tta })}
+              />
+            </label>
+          </>
+        )}
+
+        {tab === "pre" && (
+          <>
+            <div className="sec-label">Pre-Processing (Before AI)</div>
+            <Slider
+              label="Pre-Resize Input"
+              value={opts.preScale}
+              min={0.5}
+              max={1}
+              step={0.05}
+              fmt={(v) => `${Math.round(v * 100)}%`}
+              hint="Shrink slightly first to tame soft/blurry oversized images"
+              onChange={(v) => setOpts({ preScale: v })}
+            />
+            <Slider
+              label="Pre-Denoise (De-JPEG)"
+              value={opts.preDenoise}
+              min={0}
+              max={1}
+              step={0.05}
+              fmt={(v) => `${Math.round(v * 100)}%`}
+              hint="Edge-preserving cleanup before AI amplifies noise"
+              onChange={(v) => setOpts({ preDenoise: v })}
+            />
+
+            <div className="sec-label">Transparency &amp; Alpha</div>
+            <label className="toggle-row">
+              <span className="grow">
+                Alpha Edge-Bleeding
+                <small>Prevents black/white halo fringes on cutouts &amp; sprites</small>
+              </span>
+              <button
+                type="button"
+                className={cx("toggle", opts.alphaBleed && "on")}
+                onClick={() => setOpts({ alphaBleed: !opts.alphaBleed })}
+              />
+            </label>
+            <div className="col" style={{ gap: 4 }}>
+              <span style={{ fontSize: 12 }}>Alpha Mask Upscale</span>
+              <select
+                className="select-native"
+                value={opts.alphaMode}
+                onChange={(e) => setOpts({ alphaMode: e.target.value as any })}
+              >
+                <option value="lanczos">Linear Lanczos3 (fast &amp; clean)</option>
+                <option value="ai">Dedicated AI Alpha Pass (crisp vector cutouts)</option>
+              </select>
+            </div>
+          </>
+        )}
+
+        {tab === "finish" && (
+          <>
+            <div className="sec-label">
+              <span>Linear-Light Finishing</span>
+              <button
+                className="link-btn row"
+                style={{ gap: 4 }}
+                onClick={() =>
+                  setOpts({
+                    strength: 1,
+                    colorPreserve: 0.35,
+                    sharpenAmount: 0.12,
+                    sharpenRadius: 1.0,
+                    sharpenThreshold: 2,
+                    clarity: 0,
+                    postDenoise: 0,
+                    grain: 0,
+                    exposure: 0,
+                    contrast: 0,
+                    vibrance: 0,
+                    warmth: 0,
+                  })
+                }
+              >
+                <RotateCcw size={11} /> Reset
+              </button>
+            </div>
+            {hasCachedResult && (
+              <div className="row" style={{ gap: 6, background: "rgba(52,211,153,0.09)", padding: "6px 8px", borderRadius: 8, border: "1px solid rgba(52,211,153,0.25)" }}>
+                <span className="grow" style={{ fontSize: 11, color: "#a7f3d0" }}>
+                  {liveBusy ? "Updating live preview…" : "Live preview active — instant GPU-free tweaks"}
+                </span>
+                <button className="btn sm primary" onClick={onSaveRefinish}>
+                  Save File
+                </button>
+              </div>
+            )}
+
+            <Slider label="AI Strength" value={opts.strength} min={0} max={1} step={0.02} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ strength: v })} />
+            <Slider label="Color Fidelity Lock" value={opts.colorPreserve} min={0} max={1} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} hint="Matches original palette & skin tones" onChange={(v) => setOpts({ colorPreserve: v })} />
+            <Slider label="Luma Sharpen" value={opts.sharpenAmount} min={0} max={1.2} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ sharpenAmount: v })} />
+            <Slider label="Sharpen Radius" value={opts.sharpenRadius} min={0.4} max={2.5} step={0.1} fmt={(v) => `${v.toFixed(1)} px`} onChange={(v) => setOpts({ sharpenRadius: v })} />
+            <Slider label="Clarity (Micro-Contrast)" value={opts.clarity} min={-0.3} max={0.8} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ clarity: v })} />
+            <Slider label="Post-Denoise" value={opts.postDenoise} min={0} max={1} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ postDenoise: v })} />
+            <Slider label="Organic Film Grain" value={opts.grain} min={0} max={0.8} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ grain: v })} />
+            <Slider label="Exposure" value={opts.exposure} min={-0.5} max={0.5} step={0.05} fmt={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} EV`} onChange={(v) => setOpts({ exposure: v })} />
+            <Slider label="Contrast" value={opts.contrast} min={-0.4} max={0.4} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ contrast: v })} />
+            <Slider label="Vibrance" value={opts.vibrance} min={-0.4} max={0.5} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ vibrance: v })} />
+            <Slider label="Warmth" value={opts.warmth} min={-0.4} max={0.4} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ warmth: v })} />
+
+            <div className="col" style={{ gap: 4 }}>
+              <span style={{ fontSize: 12 }}>Resampling Kernel</span>
+              <select className="select-native" value={opts.resizeKernel} onChange={(e) => setOpts({ resizeKernel: e.target.value as any })}>
+                <option value="lanczos3">Lanczos3 (Linear Light · Crisp)</option>
+                <option value="mitchell">Mitchell-Netravali (Balanced)</option>
+                <option value="catmullrom">Catmull-Rom (Sharp Cubic)</option>
+                <option value="bilinear">Bilinear (Soft)</option>
+                <option value="nearest">Nearest Neighbor (Pixel Art)</option>
+              </select>
+            </div>
+          </>
+        )}
+
+        {tab === "export" && (
+          <>
+            <div className="sec-label">Format &amp; Encoding</div>
+            <div className="segmented" style={{ width: "100%", justifyContent: "space-between" }}>
+              {(["png", "jpg", "webp", "avif", "tiff"] as const).map((fmt) => (
+                <button
+                  key={fmt}
+                  className={cx(opts.format === fmt && "on")}
+                  style={{ flex: 1, justifyContent: "center", textTransform: "uppercase" }}
+                  onClick={() => setOpts({ format: fmt })}
+                >
+                  {fmt}
+                </button>
+              ))}
+            </div>
+
+            {opts.format === "png" && (
+              <select className="select-native" value={opts.pngCompression} onChange={(e) => setOpts({ pngCompression: e.target.value as any })}>
+                <option value="fast">PNG Compression: Fast</option>
+                <option value="balanced">PNG Compression: Balanced</option>
+                <option value="max">PNG Compression: Maximum (Smallest)</option>
+              </select>
+            )}
+
+            {opts.format === "webp" && (
+              <label className="toggle-row">
+                <span className="grow">Lossless WebP</span>
+                <button
+                  type="button"
+                  className={cx("toggle", opts.webpLossless && "on")}
+                  onClick={() => setOpts({ webpLossless: !opts.webpLossless })}
+                />
+              </label>
+            )}
+
+            {(opts.format === "jpg" || opts.format === "avif" || (opts.format === "webp" && !opts.webpLossless)) && (
+              <Slider
+                label="Encoder Quality"
+                value={opts.quality}
+                min={50}
+                max={100}
+                step={1}
+                fmt={(v) => `${v}%`}
+                onChange={(v) => setOpts({ quality: v })}
+              />
+            )}
+
+            <div className="sec-label">Output Destination</div>
+            <select className="select-native" value={opts.outMode} onChange={(e) => setOpts({ outMode: e.target.value as any })}>
+              <option value="custom">Dedicated Output Folder</option>
+              <option value="same_folder">Same Folder as Original</option>
+              <option value="subfolder">Subfolder Next to Original</option>
+            </select>
+
+            {opts.outMode === "custom" && (
+              <div className="row" style={{ gap: 6 }}>
+                <FolderOpen size={14} className="faint" />
+                <span className="ellipsis grow" style={{ fontSize: 12 }} title={opts.outDir || defaultOutDir}>
+                  {opts.outDir || defaultOutDir || "Pictures\\Magick Upscaled"}
+                </span>
+                <button
+                  className="btn sm"
+                  onClick={async () => {
+                    const d = await pickSingleFolder("Choose output folder");
+                    if (d) setOpts({ outDir: d });
+                  }}
+                >
+                  Change
+                </button>
+              </div>
+            )}
+
+            {opts.outMode === "subfolder" && (
+              <input
+                className="input"
+                placeholder="Subfolder name"
+                value={opts.subfolderName}
+                onChange={(e) => setOpts({ subfolderName: e.target.value })}
+              />
+            )}
+
+            <div className="sec-label">Filename Template</div>
+            <input
+              className="input mono"
+              value={opts.nameTemplate}
+              onChange={(e) => setOpts({ nameTemplate: e.target.value })}
+              placeholder="{name} ({scale}, {model})"
+            />
+            <span className="faint" style={{ fontSize: 11 }}>
+              Example: <span className="mono">{previewFilename(opts.nameTemplate, sampleName, opts.model, scaleLabel, ow, oh, opts.format)}</span>
+            </span>
+
+            <select className="select-native" value={opts.overwritePolicy} onChange={(e) => setOpts({ overwritePolicy: e.target.value as any })}>
+              <option value="rename">If exists: Auto-rename (1), (2)</option>
+              <option value="skip">If exists: Skip file</option>
+              <option value="overwrite">If exists: Overwrite</option>
+            </select>
+
+            <label className="toggle-row">
+              <span className="grow">
+                Preserve EXIF &amp; ICC Color Profile
+                <small>Keeps camera tags &amp; color space</small>
+              </span>
+              <button
+                type="button"
+                className={cx("toggle", opts.preserveMetadata && "on")}
+                onClick={() => setOpts({ preserveMetadata: !opts.preserveMetadata })}
+              />
+            </label>
+          </>
+        )}
+      </div>
+
+      {/* Bottom CTAs */}
+      <div className="col" style={{ gap: 6, paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+        <div className="row" style={{ gap: 6 }}>
+          <button className="btn grow" disabled={busy} onClick={onQuickPreview}>
+            <ScanEye /> Quick Preview
+          </button>
+          <button className="btn primary grow" disabled={busy} onClick={onUpscaleOne}>
+            {jobDone ? <Sparkles /> : <Wand2 />}
+            {jobDone ? "Re-Upscale" : "Upscale This"}
+          </button>
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+function Slider({
+  label,
+  value,
+  min,
+  max,
+  step,
+  fmt,
+  hint,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  fmt: (v: number) => string;
+  hint?: string;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <div className="slider-row">
+      <div className="row">
+        <span className="grow">{label}</span>
+        <b>{fmt(value)}</b>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
+      {hint && <small>{hint}</small>}
+    </div>
+  );
+}
