@@ -46,6 +46,13 @@ export interface HistogramData {
   luma: number[];
 }
 
+export interface QualityMetrics {
+  sharpnessGainPct: number;
+  acutance: number;
+  fidelityPct: number;
+  chromaDelta: number;
+}
+
 export interface ImageAnalysis {
   contentKind: string;
   sharpnessScore: number;
@@ -57,6 +64,8 @@ export interface ImageAnalysis {
   recommendedModel: string;
   recommendedSecondModel: string | null;
   recommendedModelMix: number;
+  recommendedChainMode?: "parallel" | "sequential";
+  recommendedChainMidScale?: number;
   recommendedPreDenoise: number;
   recommendedColorPreserve: number;
   recommendedSharpen: number;
@@ -77,6 +86,8 @@ export interface UpscaleOpts {
   model: string;
   secondModel: string | null;
   modelMix: number;
+  chainMode: "parallel" | "sequential";
+  chainMidScale: number;
   mode: ScaleMode;
   scale: number;
   width: number | null;
@@ -114,12 +125,14 @@ export interface UpscaleOpts {
   vibrance: number;
   warmth: number;
   resizeKernel: ResizeKernel;
+  maskPngB64: string | null;
 
   format: ExportFormat;
   quality: number;
   webpLossless: boolean;
   pngCompression: "fast" | "balanced" | "max";
   png16bit: boolean;
+  maxFileSizeKb: number | null;
   outMode: OutMode;
   outDir: string | null;
   subfolderName: string;
@@ -147,12 +160,14 @@ export interface PickedImage {
 export interface UpscaleDone {
   output: string;
   token: string;
+  origToken?: string | null;
   width: number;
   height: number;
   outSize: number;
   ms: number;
   mpPerSec: number;
   histogram?: HistogramData;
+  metrics?: QualityMetrics;
 }
 
 export interface RefinishResult {
@@ -161,6 +176,7 @@ export interface RefinishResult {
   height: number;
   ms: number;
   histogram?: HistogramData;
+  metrics?: QualityMetrics;
 }
 
 export interface PreviewItem {
@@ -219,6 +235,8 @@ export const DEFAULT_OPTS: UpscaleOpts = {
   model: "4xNomos8kSC",
   secondModel: null,
   modelMix: 0.35,
+  chainMode: "parallel",
+  chainMidScale: 1.0,
   mode: "4",
   scale: 4,
   width: 3840,
@@ -256,12 +274,14 @@ export const DEFAULT_OPTS: UpscaleOpts = {
   vibrance: 0.0,
   warmth: 0.0,
   resizeKernel: "lanczos3",
+  maskPngB64: null,
 
   format: "png",
   quality: 94,
   webpLossless: false,
   pngCompression: "fast",
   png16bit: false,
+  maxFileSizeKb: null,
   outMode: "custom",
   outDir: null,
   subfolderName: "Upscaled",

@@ -122,7 +122,14 @@ export function History() {
                     className="btn sm"
                     onClick={() => {
                       try {
-                        setOpts({ ...DEFAULT_OPTS, ...JSON.parse(r.optsJson) });
+                        setOpts({
+                          ...DEFAULT_OPTS,
+                          ...JSON.parse(r.optsJson),
+                          maskPngB64: null,
+                          crop: null,
+                          name: undefined,
+                          baseDir: undefined,
+                        });
                         toast("Applied settings from history", "success");
                         goTab("studio");
                       } catch {}

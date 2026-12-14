@@ -1,12 +1,14 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const http = require("node:http");
 const puppeteer = require("puppeteer-core");
 
 const ROOT = path.resolve(__dirname, "..");
 const DIST = path.join(ROOT, "dist");
-const SHOTS = path.join(__dirname, "screenshots");
+const KEEP_SHOTS = process.argv.includes("--keep");
+const SHOTS = KEEP_SHOTS ? path.join(__dirname, "screenshots") : fs.mkdtempSync(path.join(os.tmpdir(), "magick-ui-"));
 
 const MIME = {
   ".html": "text/html",
@@ -30,6 +32,14 @@ async function clickByText(page, selector, text) {
     text,
   );
   assert(ok, `Could not find element "${selector}" containing "${text}"`);
+}
+
+async function hasText(page, selector, text) {
+  return page.evaluate(
+    (sel, txt) => [...document.querySelectorAll(sel)].some((el) => el.textContent && el.textContent.includes(txt)),
+    selector,
+    text,
+  );
 }
 
 async function main() {
@@ -85,22 +95,23 @@ async function main() {
       }
 
       const imgs = {
-        src1: makeTestSvg("Original 480×320", "#111633", "#1e2756", false),
-        out1: makeTestSvg("AI Upscaled 1920×1280", "#0f1942", "#312468", true),
+        src1: makeTestSvg("Original 480x320", "#111633", "#1e2756", false),
+        out1: makeTestSvg("AI Upscaled 1920x1280", "#0f1942", "#312468", true),
         diff1: makeTestSvg("AI Detail Heatmap", "#070918", "#5b21b6", true),
       };
 
       const models = [
         { id: "4xNomos8kSC", name: "Nomos 8K", desc: "Flagship photorealistic restoration.", category: "photo", nativeScale: 4, speed: 3, sharpness: 4, realism: 5, tags: ["Photos", "De-JPEG"], sizeBytes: 33532559, builtin: true, modelDir: "engine/models" },
-        { id: "ultrasharp-4x", name: "UltraSharp 4×", desc: "Razor-sharp edges for AI art and games.", category: "universal", nativeScale: 4, speed: 3, sharpness: 5, realism: 4, tags: ["AI Art", "4K"], sizeBytes: 33540549, builtin: true, modelDir: "engine/models" },
+        { id: "uniscale_restore", name: "UniScale Restore", desc: "Dedicated 1x-4x restoration & artifact cleanup.", category: "restore", nativeScale: 4, speed: 4, sharpness: 4, realism: 5, tags: ["Restore", "Denoise"], sizeBytes: 33424520, builtin: true, modelDir: "engine/models" },
+        { id: "ultrasharp-4x", name: "UltraSharp 4x", desc: "Razor-sharp edges for AI art and games.", category: "universal", nativeScale: 4, speed: 3, sharpness: 5, realism: 4, tags: ["AI Art", "4K"], sizeBytes: 33540549, builtin: true, modelDir: "engine/models" },
         { id: "remacri-4x", name: "Remacri Natural", desc: "Organic textures for portraits and nature.", category: "photo", nativeScale: 4, speed: 3, sharpness: 3, realism: 5, tags: ["Portraits"], sizeBytes: 33564815, builtin: true, modelDir: "engine/models" },
         { id: "4xHFA2k", name: "HFA2k Anime", desc: "High-fidelity anime and illustration model.", category: "anime", nativeScale: 4, speed: 3, sharpness: 5, realism: 3, tags: ["Anime"], sizeBytes: 33532559, builtin: true, modelDir: "engine/models" },
-        { id: "upscayl-lite-4x", name: "Lite 4× (Fast)", desc: "Compact architecture for rapid batches.", category: "fast", nativeScale: 4, speed: 5, sharpness: 3, realism: 3, tags: ["Fast"], sizeBytes: 2440291, builtin: true, modelDir: "engine/models" },
+        { id: "upscayl-lite-4x", name: "Lite 4x (Fast)", desc: "Compact architecture for rapid batches.", category: "fast", nativeScale: 4, speed: 5, sharpness: 3, realism: 3, tags: ["Fast"], sizeBytes: 2440291, builtin: true, modelDir: "engine/models" },
       ];
 
       const presets = [
         { id: "builtin-photo-restore", name: "Photo Restore (Nomos 8K)", desc: "Rebuilds compressed web photos.", category: "Photo", builtin: true, optsJson: JSON.stringify({ model: "4xNomos8kSC", mode: "4" }), createdAt: Date.now() },
-        { id: "builtin-4k-wallpaper", name: "4K Wallpaper Crisp (UltraSharp)", desc: "Fits inside 3840x2160.", category: "Wallpaper", builtin: true, optsJson: JSON.stringify({ model: "ultrasharp-4x", mode: "custom", width: 3840, height: 2160 }), createdAt: Date.now() },
+        { id: "builtin-chain-restore", name: "Chain Restore Pro (UniScale -> Nomos 8K)", desc: "2-stage restore then 4x enhance.", category: "Restore", builtin: true, optsJson: JSON.stringify({ model: "uniscale_restore", secondModel: "4xNomos8kSC", chainMode: "sequential", chainMidScale: 1, mode: "4" }), createdAt: Date.now() },
       ];
 
       const mockHist = {
@@ -110,36 +121,21 @@ async function main() {
         luma: Array.from({ length: 64 }, (_, i) => Math.round(480 * Math.exp(-Math.pow((i - 32) / 15, 2)))),
       };
 
-      const history = [
-        {
-          id: "h1",
-          srcPath: "C:\\Pictures\\sunset.jpg",
-          outPath: "C:\\Pictures\\Magick Upscaled\\sunset (4x, 4xNomos8kSC).png",
-          srcName: "sunset.jpg",
-          srcW: 1280,
-          srcH: 720,
-          outW: 5120,
-          outH: 2880,
-          outSize: 8420100,
-          model: "4xNomos8kSC",
-          secondModel: null,
-          scaleLabel: "4x",
-          format: "png",
-          ms: 1420,
-          mpPerSec: 10.4,
-          optsJson: "{}",
-          createdAt: Date.now(),
-        },
-      ];
+      const mockMetrics = { sharpnessGainPct: 42, acutance: 18.4, fidelityPct: 96.2, chromaDelta: 1.4 };
 
       const settings = {};
       let shellMenu = false;
+      let shortcutEnabled = false;
       window.__MAGICK_MOCK__ = {
         imgUrl: (tok) => imgs[tok] || tok,
         invoke: async (cmd, args = {}) => {
           if (cmd === "take_launch_paths") return [];
           if (cmd === "shell_menu_status") return shellMenu;
           if (cmd === "shell_menu_set") { shellMenu = !!args.enabled; return shellMenu; }
+          if (cmd === "shortcut_configure") { shortcutEnabled = !!args.enabled; return shortcutEnabled; }
+          if (cmd === "upscale_export_compare") {
+            return args.copyToClipboard ? "copied" : (args.outPath || "C:\\Out\\compare.png");
+          }
           if (cmd === "upscale_analyze") {
             return {
               contentKind: "compressed_photo",
@@ -149,16 +145,18 @@ async function main() {
               flatnessRatio: 32,
               pixelArtScore: 5,
               hasAlpha: false,
-              recommendedModel: "4x_NMKD-Siax_200k",
+              recommendedModel: "uniscale_restore",
               recommendedSecondModel: "4xNomos8kSC",
               recommendedModelMix: 0.4,
+              recommendedChainMode: "sequential",
+              recommendedChainMidScale: 1,
               recommendedPreDenoise: 0.3,
               recommendedColorPreserve: 0.65,
               recommendedSharpen: 0.16,
               recommendedClarity: 0.1,
               recommendedGrain: 0.08,
               recommendedKernel: "lanczos3",
-              summary: "Compressed / noisy source (JPEG 61%, noise 28%) → NMKD Siax + Nomos 8K rescue",
+              summary: "Compressed / noisy source (JPEG 61%) -> UniScale + Nomos 8K",
             };
           }
           if (cmd === "settings_all") return { ...settings };
@@ -177,16 +175,16 @@ async function main() {
             return [{ id: 0, name: "NVIDIA GeForce RTX 5070 Ti", vramTotalMb: 16303, vramUsedMb: 1240, utilizationPct: 14, tempC: 41, driver: "621.47" }];
           }
           if (cmd === "presets_list") return presets;
-          if (cmd === "history_list") return history;
+          if (cmd === "history_list") return [];
           if (cmd === "register_preview_file") return "out1";
           if (cmd === "clipboard_paste_image") {
             return { path: "C:\\Temp\\clip.png", name: "clipboard.png", token: "src1", width: 480, height: 320, size: 184200, hasAlpha: false, frameCount: 1 };
           }
           if (cmd === "upscale_run") {
-            return { output: "C:\\Out\\cityscape (4x).png", token: "out1", width: 1920, height: 1280, outSize: 2840100, ms: 640, mpPerSec: 3.8, histogram: mockHist };
+            return { output: "C:\\Out\\cityscape (4x).png", token: "out1", origToken: "src1", width: 1920, height: 1280, outSize: 2840100, ms: 640, mpPerSec: 3.8, histogram: mockHist, metrics: mockMetrics };
           }
           if (cmd === "upscale_refinish") {
-            return { token: "out1", width: 1920, height: 1280, ms: 42, histogram: mockHist };
+            return { token: "out1", width: 1920, height: 1280, ms: 42, histogram: mockHist, metrics: mockMetrics };
           }
           if (cmd === "upscale_preview") {
             return {
@@ -210,35 +208,80 @@ async function main() {
     await page.waitForSelector(".studio-grid");
     await page.waitForSelector(".auto-card");
 
-    // Test Crop & Transform toggle
-    await page.click("button[title='Crop & Transform (C)']");
-    await page.waitForSelector(".crop-box");
-    await page.screenshot({ path: path.join(SHOTS, "v2-01-crop.png") });
-    await clickByText(page, ".crop-bar button", "Done");
+    // 1. Verify v3.0.0 Model Search, Category Filter & Magick Auto Sequential Chain
+    await clickByText(page, ".auto-card button", "Apply Magick Auto");
+    await page.waitForSelector("select[aria-label='Stage 1 Scale']");
+    await clickByText(page, ".inspector-pane button.chip", "Restore");
+    assert(await hasText(page, ".model-card-mini", "UniScale Restore"), "Restore filter should show UniScale Restore");
+    await page.type("input[aria-label='Search AI models']", "UniScale");
+    assert(await hasText(page, ".model-card-mini", "UniScale Restore"), "Model search should keep UniScale Restore");
+    await page.click("input[aria-label='Search AI models']", { clickCount: 3 });
+    await page.keyboard.press("Backspace");
+    await clickByText(page, ".inspector-pane button.chip", "All");
 
-    // Upscale and check Live Finish + Histogram
+    // 2. Verify Sequential Chaining controls when selecting second model
+    await page.select("select[aria-label='Hybrid blending model']", "ultrasharp-4x");
+    await clickByText(page, ".inspector-pane button", "Sequential Chain");
+    await page.waitForSelector("select[aria-label='Stage 1 Scale']");
+    await page.select("select[aria-label='Stage 1 Scale']", "1");
+
+    // 3. Verify Selective Brush Mask mode ('M' button)
+    await page.click("button[title*='Selective Brush Mask']");
+    await page.waitForSelector(".mask-bar");
+    await page.waitForSelector(".mask-canvas");
+    await page.screenshot({ path: path.join(SHOTS, "v3-01-mask.png") });
+    await clickByText(page, ".mask-bar button", "Done");
+
+    // 4. Verify Export Max File Size preset (Discord 8 MB)
+    await clickByText(page, ".inspector-pane .segmented button", "Export");
+    await clickByText(page, ".inspector-pane .segmented button", "jpg");
+    await clickByText(page, ".inspector-pane button.chip", "8 MB Discord");
+    assert(await hasText(page, ".inspector-pane .badge", "8000 KB"), "Discord 8 MB chip should set 8000 KB target");
+
+    // 5. Upscale 1st image & verify Quality Metrics badges, Compare Card menu, & Finish Histogram
     await clickByText(page, "button", "Upscale This");
     await page.waitForSelector(".cmp-handle");
+    assert(await hasText(page, ".badge", "Detail +42%"), "Quality sharpness badge missing");
+    assert(await hasText(page, ".badge", "Fidelity 96%"), "Quality fidelity badge missing");
+    assert(await hasText(page, ".badge", "1.4"), "Chroma delta badge missing");
+
+    await clickByText(page, "button", "Compare Card");
+    await page.waitForSelector(".menu");
+    await clickByText(page, ".menu button", "Copy Split Comparison");
+
     await clickByText(page, ".inspector-pane .segmented button", "Finish");
     await page.waitForSelector(".hist-box");
-    await page.screenshot({ path: path.join(SHOTS, "v2-02-finish-hist.png") });
+    await page.screenshot({ path: path.join(SHOTS, "v3-02-result-finish.png") });
 
-    // Arena with model selector bar
+    // 5b. Queue 2 more clipboard images & run batch to verify .batch-banner
+    await page.click("button[title='Paste clipboard (Ctrl+V)']");
+    await page.click("button[title='Paste clipboard (Ctrl+V)']");
+    await clickByText(page, ".queue-pane button", "Upscale All");
+    await page.waitForSelector(".batch-banner");
+    await page.screenshot({ path: path.join(SHOTS, "v3-02b-batch-banner.png") });
+    await page.click("button[aria-label='Dismiss batch summary']");
+
+    // 6. Arena with model selector bar
     await clickByText(page, ".stage-bar button", "Arena");
     await page.waitForSelector(".arena-bar");
     await page.waitForSelector(".arena-grid");
-    await page.screenshot({ path: path.join(SHOTS, "v2-03-arena.png") });
 
-    // Settings with Explorer integration + inline color swatches
+    // 7. Settings: Tray & Hotkey toggles + v3.0.0 label
     await clickByText(page, ".nav-item", "Settings");
     await page.waitForSelector(".swatch-mini");
-    await page.screenshot({ path: path.join(SHOTS, "v2-04-settings.png") });
+    assert(await hasText(page, ".settings-box", "Minimize to System Tray on Close"), "Tray toggle missing in Settings");
+    assert(await hasText(page, ".settings-box", "Ctrl+Alt+U"), "Global hotkey toggle missing in Settings");
+    assert(await hasText(page, ".settings-box", "v3.0.0"), "v3.0.0 label missing in Settings");
+    await page.screenshot({ path: path.join(SHOTS, "v3-03-settings.png") });
 
     assert.equal(errors.length, 0, `UI errors observed:\n${errors.join("\n")}`);
-    console.log("v2.0.0 UI verification passed with 0 errors.");
+    console.log("v3.0.0 UI verification passed with 0 errors.");
   } finally {
     if (browser) await browser.close();
     server.close();
+    if (!KEEP_SHOTS) {
+      fs.rmSync(SHOTS, { recursive: true, force: true });
+    }
   }
 }
 

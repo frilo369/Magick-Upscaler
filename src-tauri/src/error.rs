@@ -71,3 +71,9 @@ impl From<serde_json::Error> for AppError {
         AppError::Json(e)
     }
 }
+
+impl From<tauri::Error> for AppError {
+    fn from(e: tauri::Error) -> Self {
+        AppError::Msg(e.to_string())
+    }
+}

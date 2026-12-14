@@ -103,6 +103,17 @@ const BUILTINS: &[BuiltinSpec] = &[
         tags: &["De-JPEG", "Web Rescue", "Old Photos"],
     },
     BuiltinSpec {
+        id: "uniscale_restore",
+        name: "UniScale Restore",
+        desc: "Universal restoration & de-blur model — ideal as Stage 1 in a sequential chain.",
+        category: "restore",
+        native_scale: 4,
+        speed: 3,
+        sharpness: 4,
+        realism: 5,
+        tags: &["Restore", "Chain Stage 1", "De-Blur"],
+    },
+    BuiltinSpec {
         id: "ultramix-balanced-4x",
         name: "UltraMix Balanced",
         desc: "Smooth middle ground blending Remacri realism with UltraSharp crispness.",

@@ -1,8 +1,10 @@
 import {
+  Brush,
   Check,
   Columns2,
   Crop,
   Crosshair,
+  Eraser,
   Eye,
   FlipHorizontal2,
   FlipVertical2,
@@ -44,6 +46,7 @@ export function CompareStage({
   mode,
   setMode,
   beforeToken,
+  origToken,
   afterToken,
   diffToken,
   previewData,
@@ -64,6 +67,8 @@ export function CompareStage({
   flipV,
   onChangeCrop,
   onChangeTransform,
+  maskPngB64,
+  onChangeMask,
   onRunPreview,
   onRunArena,
   onRequestDiff,
@@ -73,6 +78,7 @@ export function CompareStage({
   mode: StageMode;
   setMode: (m: StageMode) => void;
   beforeToken: string;
+  origToken?: string | null;
   afterToken: string | null;
   diffToken: string | null;
   previewData: UpscalePreview | null;
@@ -93,6 +99,8 @@ export function CompareStage({
   flipV: boolean;
   onChangeCrop: (c: CropRect | null) => void;
   onChangeTransform: (patch: { rotateDeg?: 0 | 90 | 180 | 270; flipH?: boolean; flipV?: boolean }) => void;
+  maskPngB64: string | null;
+  onChangeMask: (m: string | null) => void;
   onRunPreview: () => void;
   onRunArena: () => void;
   onRequestDiff: () => void;
@@ -110,9 +118,15 @@ export function CompareStage({
   const [loupeOn, setLoupeOn] = useState(false);
   const [loupePos, setLoupePos] = useState<{ x: number; y: number; rx: number; ry: number } | null>(null);
   const [cropMode, setCropMode] = useState(false);
+  const [maskMode, setMaskMode] = useState(false);
+  const [maskErase, setMaskErase] = useState(true);
+  const [brushSize, setBrushSize] = useState(44);
   const [aspectRatio, setAspectRatio] = useState<number | null>(null);
   const [arenaHeatmap, setArenaHeatmap] = useState(false);
 
+  const maskCanvasRef = useRef<HTMLCanvasElement>(null);
+  const maskDataRef = useRef<HTMLCanvasElement | null>(null);
+  const maskPaintRef = useRef<{ active: boolean; lx: number; ly: number }>({ active: false, lx: 0, ly: 0 });
   const dragRef = useRef<{ kind: "split" | "pan"; x: number; y: number; px: number; py: number } | null>(null);
   const cropDragRef = useRef<{
     kind: "move" | "nw" | "ne" | "sw" | "se";
@@ -137,7 +151,74 @@ export function CompareStage({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [stageW, stageH, mode, cropMode]);
+  }, [stageW, stageH, mode, cropMode, maskMode]);
+
+  const maskW = Math.max(64, Math.round(384 * (fit.w >= fit.h ? 1 : fit.w / Math.max(1, fit.h))));
+  const maskH = Math.max(64, Math.round(384 * (fit.h >= fit.w ? 1 : fit.h / Math.max(1, fit.w))));
+
+  const syncMaskOverlay = () => {
+    const dataCanvas = maskDataRef.current;
+    const visCanvas = maskCanvasRef.current;
+    if (!dataCanvas || !visCanvas) return;
+    if (visCanvas.width !== dataCanvas.width || visCanvas.height !== dataCanvas.height) {
+      visCanvas.width = dataCanvas.width;
+      visCanvas.height = dataCanvas.height;
+    }
+    const dctx = dataCanvas.getContext("2d", { willReadFrequently: true });
+    const vctx = visCanvas.getContext("2d");
+    if (!dctx || !vctx) return;
+    const src = dctx.getImageData(0, 0, dataCanvas.width, dataCanvas.height);
+    const dst = vctx.createImageData(dataCanvas.width, dataCanvas.height);
+    const sd = src.data;
+    const dd = dst.data;
+    for (let i = 0; i < sd.length; i += 4) {
+      const keepOrig = 255 - sd[i];
+      dd[i] = 244;
+      dd[i + 1] = 63;
+      dd[i + 2] = 94;
+      dd[i + 3] = keepOrig > 4 ? Math.round(keepOrig * 0.52) : 0;
+    }
+    vctx.putImageData(dst, 0, 0);
+  };
+
+  useEffect(() => {
+    if (maskMode) {
+      setCropMode(false);
+      if (mode !== "split") setMode("split");
+    }
+  }, [maskMode, mode, setMode]);
+
+  useEffect(() => {
+    if (cropMode) setMaskMode(false);
+  }, [cropMode]);
+
+  useEffect(() => {
+    if (!maskMode) return;
+    let c = maskDataRef.current;
+    if (!c) {
+      c = document.createElement("canvas");
+      maskDataRef.current = c;
+    }
+    if (c.width !== maskW || c.height !== maskH) {
+      c.width = maskW;
+      c.height = maskH;
+    }
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, maskW, maskH);
+    if (maskPngB64) {
+      const img = new Image();
+      img.onload = () => {
+        ctx.clearRect(0, 0, maskW, maskH);
+        ctx.drawImage(img, 0, 0, maskW, maskH);
+        syncMaskOverlay();
+      };
+      img.src = maskPngB64;
+    } else {
+      syncMaskOverlay();
+    }
+  }, [maskMode, maskPngB64, beforeToken, maskW, maskH]);
 
   useEffect(() => {
     setZp({ zoom: 1, x: 0, y: 0 });
@@ -155,6 +236,8 @@ export function CompareStage({
         setLoupeOn((v) => !v);
       } else if (e.key === "c" || e.key === "C") {
         if (!e.ctrlKey && !e.metaKey) setCropMode((v) => !v);
+      } else if (e.key === "m" || e.key === "M") {
+        if (!e.ctrlKey && !e.metaKey) setMaskMode((v) => !v);
       } else if (e.key === "0") {
         setZp({ zoom: 1, x: 0, y: 0 });
       } else if (e.key === "=" || e.key === "+") {
@@ -203,7 +286,14 @@ export function CompareStage({
     else setZp((prev) => ({ zoom: z, ...clampPan(prev.x, prev.y, z) }));
   };
 
-  const activeBefore = mode === "preview" && previewData ? imgUrl(previewData.before) : imgUrl(beforeToken);
+  const beforeHasBakedTransform =
+    (mode === "preview" && !!previewData) || (!cropMode && !!origToken && !!afterToken);
+  const activeBefore =
+    mode === "preview" && previewData
+      ? imgUrl(previewData.before)
+      : cropMode
+        ? imgUrl(beforeToken)
+        : imgUrl(origToken || beforeToken);
   const activeAfter =
     mode === "preview" && previewData?.items[0]
       ? imgUrl(previewData.items[0].token)
@@ -220,6 +310,7 @@ export function CompareStage({
     .join(" ");
 
   const tStyle = `translate(${zp.x}px, ${zp.y}px) scale(${zp.zoom})`;
+  const beforeTransformCss = beforeHasBakedTransform ? "" : transformCss;
   const imgStyle: React.CSSProperties = {
     width: fit.w,
     height: fit.h,
@@ -397,6 +488,13 @@ export function CompareStage({
             <Crop />
           </button>
           <button
+            className={cx("icon-btn sm", (maskMode || !!maskPngB64) && "on")}
+            title="Selective Brush Mask — Erase or restore AI per region (M)"
+            onClick={() => setMaskMode((v) => !v)}
+          >
+            <Brush />
+          </button>
+          <button
             className={cx("icon-btn sm", pickingRoi && "on")}
             title="Click image to set Preview / Arena region"
             onClick={() => {
@@ -485,10 +583,83 @@ export function CompareStage({
         </div>
       )}
 
+      {maskMode && (
+        <div className="mask-bar">
+          <div className="seg" style={{ height: 24 }}>
+            <button
+              className={cx(maskErase && "on")}
+              title="Erase AI detail to preserve the original image in brushed areas"
+              onClick={() => setMaskErase(true)}
+            >
+              <Eraser size={12} /> Erase AI
+            </button>
+            <button
+              className={cx(!maskErase && "on")}
+              title="Restore AI upscaling in brushed areas"
+              onClick={() => setMaskErase(false)}
+            >
+              <Brush size={12} /> Paint AI
+            </button>
+          </div>
+          <label className="row" style={{ gap: 6 }}>
+            <span className="faint">Size</span>
+            <input
+              type="range"
+              min={12}
+              max={120}
+              value={brushSize}
+              onChange={(e) => setBrushSize(Number(e.target.value))}
+              style={{ width: 90 }}
+            />
+            <span className="num">{brushSize}px</span>
+          </label>
+          <button
+            className="btn sm ghost"
+            onClick={() => {
+              const c = maskDataRef.current;
+              const ctx = c?.getContext("2d", { willReadFrequently: true });
+              if (!c || !ctx) return;
+              const img = ctx.getImageData(0, 0, c.width, c.height);
+              const d = img.data;
+              for (let i = 0; i < d.length; i += 4) {
+                d[i] = 255 - d[i];
+                d[i + 1] = 255 - d[i + 1];
+                d[i + 2] = 255 - d[i + 2];
+              }
+              ctx.putImageData(img, 0, 0);
+              syncMaskOverlay();
+              onChangeMask(c.toDataURL("image/png"));
+            }}
+          >
+            Invert
+          </button>
+          <button
+            className="btn sm ghost"
+            onClick={() => {
+              const c = maskDataRef.current;
+              const ctx = c?.getContext("2d", { willReadFrequently: true });
+              if (c && ctx) {
+                ctx.fillStyle = "#ffffff";
+                ctx.fillRect(0, 0, c.width, c.height);
+                syncMaskOverlay();
+              }
+              onChangeMask(null);
+            }}
+          >
+            Clear
+          </button>
+          <span className="faint">{maskPngB64 ? "Rose tint = keep original" : "Brush over areas to keep original"}</span>
+          <span className="grow" />
+          <button className="btn sm primary" onClick={() => setMaskMode(false)}>
+            Done
+          </button>
+        </div>
+      )}
+
       {mode === "arena" && (
         <div className="arena-bar">
           <span className="faint">Models:</span>
-          {models.slice(0, 8).map((m) => {
+          {models.map((m) => {
             const on = arenaModels.includes(m.id);
             return (
               <button
@@ -518,11 +689,11 @@ export function CompareStage({
       <div className="stage-canvas" ref={boxRef} onPointerLeave={() => setLoupePos(null)}>
         {(mode === "split" || mode === "preview") && (
           <div
-            className={cx("cmp", (zp.zoom > 1 || !activeAfter || cropMode) && "zoomed")}
+            className={cx("cmp", (zp.zoom > 1 || !activeAfter || cropMode || maskMode) && "zoomed")}
             onWheel={onWheel}
-            onDoubleClick={() => !cropMode && setZoomPreset(zp.zoom > 1.05 ? 1 : 3)}
+            onDoubleClick={() => !cropMode && !maskMode && setZoomPreset(zp.zoom > 1.05 ? 1 : 3)}
             onPointerDown={(e) => {
-              if (cropMode) return;
+              if (cropMode || maskMode) return;
               if (pickingRoi) {
                 updateRoiFromPointer(e);
                 setPickingRoi(false);
@@ -572,30 +743,32 @@ export function CompareStage({
                     src={activeAfter}
                     alt="After"
                     draggable={false}
-                    style={{ ...imgStyle, transform: `${tStyle} ${transformCss}` }}
+                    style={imgStyle}
                   />
                 </div>
               )}
-              <div
-                className="cmp-layer"
-                style={
-                  activeAfter && !holdBefore && !cropMode
-                    ? {
-                        clipPath: horizSplit
-                          ? `inset(0 0 ${100 - split}% 0)`
-                          : `inset(0 ${100 - split}% 0 0)`,
-                      }
-                    : undefined
-                }
-              >
-                <img
-                  src={activeBefore}
-                  alt="Before"
-                  draggable={false}
-                  style={{ ...imgStyle, transform: `${tStyle} ${transformCss}` }}
-                />
-              </div>
-              {activeAfter && !holdBefore && !cropMode && (
+              {(!maskMode || !activeAfter) && (
+                <div
+                  className="cmp-layer"
+                  style={
+                    activeAfter && !holdBefore && !cropMode && !maskMode
+                      ? {
+                          clipPath: horizSplit
+                            ? `inset(0 0 ${100 - split}% 0)`
+                            : `inset(0 ${100 - split}% 0 0)`,
+                        }
+                      : undefined
+                  }
+                >
+                  <img
+                    src={activeBefore}
+                    alt="Before"
+                    draggable={false}
+                    style={{ ...imgStyle, transform: `${tStyle} ${beforeTransformCss}` }}
+                  />
+                </div>
+              )}
+              {activeAfter && !holdBefore && !cropMode && !maskMode && (
                 <>
                   <div
                     className={cx("cmp-handle", horizSplit && "horiz")}
@@ -608,6 +781,75 @@ export function CompareStage({
                   <span className="cmp-tag left">{mode === "preview" ? "Classic Resize" : "Before"}</span>
                   <span className="cmp-tag right">{mode === "preview" ? "AI Preview" : "AI Upscaled"}</span>
                 </>
+              )}
+              {maskMode && (
+                <canvas
+                  ref={maskCanvasRef}
+                  className="mask-canvas"
+                  style={{ transform: tStyle }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    const c = maskDataRef.current;
+                    const vis = maskCanvasRef.current;
+                    const ctx = c?.getContext("2d", { willReadFrequently: true });
+                    if (!c || !vis || !ctx) return;
+                    const r = vis.getBoundingClientRect();
+                    const px = ((e.clientX - r.left) / Math.max(1, r.width)) * c.width;
+                    const py = ((e.clientY - r.top) / Math.max(1, r.height)) * c.height;
+                    maskPaintRef.current = { active: true, lx: px, ly: py };
+                    vis.setPointerCapture(e.pointerId);
+                    const rad = Math.max(3, (brushSize / Math.max(1, r.width)) * c.width * 0.5);
+                    const g = ctx.createRadialGradient(px, py, rad * 0.45, px, py, rad);
+                    const rgb = maskErase ? "0,0,0" : "255,255,255";
+                    g.addColorStop(0, `rgba(${rgb},1)`);
+                    g.addColorStop(0.6, `rgba(${rgb},0.92)`);
+                    g.addColorStop(1, `rgba(${rgb},0)`);
+                    ctx.fillStyle = g;
+                    ctx.beginPath();
+                    ctx.arc(px, py, rad, 0, Math.PI * 2);
+                    ctx.fill();
+                    syncMaskOverlay();
+                  }}
+                  onPointerMove={(e) => {
+                    if (!maskPaintRef.current.active) return;
+                    e.stopPropagation();
+                    const c = maskDataRef.current;
+                    const vis = maskCanvasRef.current;
+                    const ctx = c?.getContext("2d", { willReadFrequently: true });
+                    if (!c || !vis || !ctx) return;
+                    const r = vis.getBoundingClientRect();
+                    const px = ((e.clientX - r.left) / Math.max(1, r.width)) * c.width;
+                    const py = ((e.clientY - r.top) / Math.max(1, r.height)) * c.height;
+                    const rad = Math.max(3, (brushSize / Math.max(1, r.width)) * c.width * 0.5);
+                    const dx = px - maskPaintRef.current.lx;
+                    const dy = py - maskPaintRef.current.ly;
+                    const dist = Math.hypot(dx, dy);
+                    const steps = Math.max(1, Math.ceil(dist / Math.max(1.5, rad * 0.25)));
+                    const rgb = maskErase ? "0,0,0" : "255,255,255";
+                    for (let s = 1; s <= steps; s++) {
+                      const sx = maskPaintRef.current.lx + (dx * s) / steps;
+                      const sy = maskPaintRef.current.ly + (dy * s) / steps;
+                      const g = ctx.createRadialGradient(sx, sy, rad * 0.45, sx, sy, rad);
+                      g.addColorStop(0, `rgba(${rgb},1)`);
+                      g.addColorStop(0.6, `rgba(${rgb},0.92)`);
+                      g.addColorStop(1, `rgba(${rgb},0)`);
+                      ctx.fillStyle = g;
+                      ctx.beginPath();
+                      ctx.arc(sx, sy, rad, 0, Math.PI * 2);
+                      ctx.fill();
+                    }
+                    maskPaintRef.current.lx = px;
+                    maskPaintRef.current.ly = py;
+                    syncMaskOverlay();
+                  }}
+                  onPointerUp={(e) => {
+                    if (!maskPaintRef.current.active) return;
+                    maskPaintRef.current.active = false;
+                    e.stopPropagation();
+                    const c = maskDataRef.current;
+                    if (c) onChangeMask(c.toDataURL("image/png"));
+                  }}
+                />
               )}
               {cropMode && (
                 <div
@@ -676,7 +918,7 @@ export function CompareStage({
                 <img
                   src={holdBefore || !activeAfter ? activeBefore : activeAfter}
                   alt=""
-                  style={{ ...imgStyle, transform: `${tStyle} ${transformCss}` }}
+                  style={{ ...imgStyle, transform: holdBefore || !activeAfter ? `${tStyle} ${beforeTransformCss}` : tStyle }}
                   draggable={false}
                 />
               </div>
@@ -709,7 +951,7 @@ export function CompareStage({
                 style={{
                   maxWidth: "100%",
                   maxHeight: "100%",
-                  transform: `${tStyle} ${transformCss}`,
+                  transform: `${tStyle} ${beforeTransformCss}`,
                   imageRendering: pixelGrid || zp.zoom >= 4 ? "pixelated" : undefined,
                 }}
               />
@@ -723,7 +965,7 @@ export function CompareStage({
                 style={{
                   maxWidth: "100%",
                   maxHeight: "100%",
-                  transform: `${tStyle} ${transformCss}`,
+                  transform: activeAfter ? tStyle : `${tStyle} ${beforeTransformCss}`,
                   imageRendering: pixelGrid || zp.zoom >= 4 ? "pixelated" : undefined,
                 }}
               />
@@ -803,7 +1045,7 @@ export function CompareStage({
         )}
 
         {/* Floating Loupe Lens */}
-        {loupeOn && loupePos && !cropMode && mode !== "arena" && (
+        {loupeOn && loupePos && !cropMode && !maskMode && mode !== "arena" && (
           <div className="loupe-lens" style={{ left: loupePos.x, top: loupePos.y }}>
             <div className="loupe-half" style={{ clipPath: "inset(0 50% 0 0)" }}>
               <img
@@ -873,11 +1115,13 @@ export function CompareStage({
         <span>
           {cropMode
             ? "Drag crop corners or choose aspect ratio · Rotate / Flip · Click Done when ready"
-            : pickingRoi
-              ? "Click anywhere on the image to place the Quick Preview / Model Arena region"
-              : mode === "arena"
-                ? `Synced Model Arena (${roiSize}×${roiSize} ROI at ${Math.round(roi.cx * 100)}%, ${Math.round(roi.cy * 100)}%) — pan/zoom all tiles together`
-                : "Scroll to zoom · Drag handle to compare · Hold Space for Before · L Loupe · C Crop"}
+            : maskMode
+              ? "Brush over areas to keep original · Erase AI / Paint AI · Click Done when ready"
+              : pickingRoi
+                ? "Click anywhere on the image to place the Quick Preview / Model Arena region"
+                : mode === "arena"
+                  ? `Synced Model Arena (${roiSize}×${roiSize} ROI at ${Math.round(roi.cx * 100)}%, ${Math.round(roi.cy * 100)}%) — pan/zoom all tiles together`
+                  : "Scroll to zoom · Drag handle to compare · Hold Space for Before · L Loupe · C Crop · M Mask"}
         </span>
       </div>
     </div>

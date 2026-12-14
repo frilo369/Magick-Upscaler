@@ -21,6 +21,8 @@ pub struct ImageAnalysis {
     pub recommended_model: String,
     pub recommended_second_model: Option<String>,
     pub recommended_model_mix: f32,
+    pub recommended_chain_mode: String,
+    pub recommended_chain_mid_scale: f32,
     pub recommended_pre_denoise: f32,
     pub recommended_color_preserve: f32,
     pub recommended_sharpen: f32,
@@ -195,6 +197,8 @@ pub fn analyze_rgba(src: &RgbaImage, is_jpeg_source: bool) -> ImageAnalysis {
         model,
         second_model,
         model_mix,
+        chain_mode,
+        chain_mid_scale,
         pre_denoise,
         color_preserve,
         sharpen,
@@ -208,6 +212,8 @@ pub fn analyze_rgba(src: &RgbaImage, is_jpeg_source: bool) -> ImageAnalysis {
             "realesrgan-x4plus-anime",
             None,
             0.0,
+            "parallel",
+            1.0,
             0.0,
             0.9,
             0.0,
@@ -222,6 +228,8 @@ pub fn analyze_rgba(src: &RgbaImage, is_jpeg_source: bool) -> ImageAnalysis {
             "realesrgan-x4plus-anime",
             None,
             0.0,
+            "parallel",
+            1.0,
             0.0,
             0.85,
             0.18,
@@ -236,6 +244,8 @@ pub fn analyze_rgba(src: &RgbaImage, is_jpeg_source: bool) -> ImageAnalysis {
             "4xHFA2k",
             None,
             0.0,
+            "parallel",
+            1.0,
             if noise_score > 35 { 0.2 } else { 0.0 },
             0.5,
             0.14,
@@ -248,9 +258,11 @@ pub fn analyze_rgba(src: &RgbaImage, is_jpeg_source: bool) -> ImageAnalysis {
         let den = ((jpeg_blockiness.max(noise_score) as f32 / 100.0) * 0.48).clamp(0.15, 0.45);
         (
             "compressed_photo",
-            "4x_NMKD-Siax_200k",
+            "uniscale_restore",
             Some("4xNomos8kSC".to_string()),
             0.40,
+            "sequential",
+            1.0,
             den,
             0.65,
             0.16,
@@ -258,7 +270,7 @@ pub fn analyze_rgba(src: &RgbaImage, is_jpeg_source: bool) -> ImageAnalysis {
             0.08,
             "lanczos3",
             format!(
-                "Compressed / noisy source (JPEG {jpeg_blockiness}%, noise {noise_score}%) → NMKD Siax + Nomos 8K rescue"
+                "Compressed / noisy source (JPEG {jpeg_blockiness}%, noise {noise_score}%) → UniScale Restore → Nomos 8K 2-stage chain"
             ),
         )
     } else if sharpness_score >= 48 && flatness_ratio >= 40 {
@@ -267,6 +279,8 @@ pub fn analyze_rgba(src: &RgbaImage, is_jpeg_source: bool) -> ImageAnalysis {
             "ultrasharp-4x",
             Some("digital-art-4x".to_string()),
             0.35,
+            "parallel",
+            1.0,
             0.0,
             0.45,
             0.14,
@@ -282,6 +296,8 @@ pub fn analyze_rgba(src: &RgbaImage, is_jpeg_source: bool) -> ImageAnalysis {
             "4xNomos8kSC",
             None,
             0.0,
+            "parallel",
+            1.0,
             if noise_score > 30 { 0.15 } else { 0.0 },
             0.60,
             soft_boost,
@@ -303,6 +319,8 @@ pub fn analyze_rgba(src: &RgbaImage, is_jpeg_source: bool) -> ImageAnalysis {
         recommended_model: model.into(),
         recommended_second_model: second_model,
         recommended_model_mix: model_mix,
+        recommended_chain_mode: chain_mode.into(),
+        recommended_chain_mid_scale: chain_mid_scale,
         recommended_pre_denoise: pre_denoise,
         recommended_color_preserve: color_preserve,
         recommended_sharpen: sharpen,
@@ -362,6 +380,8 @@ mod tests {
         let b_res = analyze_rgba(&blocky, true);
         assert!(b_res.jpeg_blockiness >= 42, "expected high blockiness, got {}", b_res.jpeg_blockiness);
         assert_eq!(b_res.content_kind, "compressed_photo");
+        assert_eq!(b_res.recommended_model, "uniscale_restore");
+        assert_eq!(b_res.recommended_chain_mode, "sequential");
         assert!(b_res.recommended_pre_denoise > 0.0);
 
         // 3. Natural textured photo gradient

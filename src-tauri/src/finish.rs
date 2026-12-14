@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use crate::error::{AppError, AppResult};
 use fast_image_resize::images::Image as FirImage;
 use fast_image_resize::{FilterType as FirFilter, PixelType, ResizeAlg, ResizeOptions, Resizer};
@@ -937,20 +938,94 @@ fn reset_tiff_orientation_to_1(buf: &mut [u8]) {
     }
 }
 
-pub fn save_encoded(
+/// Applies a selective brush mask (white = keep AI, black = restore classic original) in linear light.
+pub fn apply_brush_mask(orig_target: &RgbaImage, ai_img: &RgbaImage, mask_png_b64: &str) -> AppResult<RgbaImage> {
+    let clean = mask_png_b64
+        .trim()
+        .strip_prefix("data:image/png;base64,")
+        .or_else(|| mask_png_b64.trim().strip_prefix("data:image/webp;base64,"))
+        .unwrap_or(mask_png_b64.trim());
+    if clean.is_empty() {
+        return Ok(ai_img.clone());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(clean)
+        .map_err(|e| AppError::Msg(format!("Invalid mask encoding: {e}")))?;
+    let mask_rgba = image::load_from_memory(&bytes)?.to_rgba8();
+    let resized_mask = resize_linear(&mask_rgba, ai_img.width(), ai_img.height(), "bilinear")?;
+    let lut = srgb_to_lin_f32_lut();
+    let mut out = vec![0u8; ai_img.as_raw().len()];
+    out.par_chunks_mut(4)
+        .zip(orig_target.as_raw().par_chunks_exact(4))
+        .zip(ai_img.as_raw().par_chunks_exact(4))
+        .zip(resized_mask.as_raw().par_chunks_exact(4))
+        .for_each(|(((dst, po), pa), pm)| {
+            // Use luminance (or red channel) of grayscale mask
+            let w_ai = (pm[0] as f32 / 255.0).clamp(0.0, 1.0);
+            let w_or = 1.0 - w_ai;
+            for c in 0..3 {
+                let l = lut[po[c] as usize] * w_or + lut[pa[c] as usize] * w_ai;
+                dst[c] = lin_to_srgb_u8(l);
+            }
+            dst[3] = (po[3] as f32 * w_or + pa[3] as f32 * w_ai).round().clamp(0.0, 255.0) as u8;
+        });
+    RgbaImage::from_raw(ai_img.width(), ai_img.height(), out).ok_or_else(|| AppError::Msg("Mask blend mismatch".into()))
+}
+
+/// Renders a Cozy-Night styled Before/After comparison PNG ("split" or "sbs").
+pub fn render_comparison_sheet(before: &RgbaImage, after: &RgbaImage, style: &str) -> AppResult<RgbaImage> {
+    let (aw, ah) = after.dimensions();
+    let max_cell_w = 1920u32;
+    let scale = if aw > max_cell_w { max_cell_w as f64 / aw as f64 } else { 1.0 };
+    let cw = ((aw as f64 * scale).round() as u32).max(64);
+    let ch = ((ah as f64 * scale).round() as u32).max(64);
+
+    let b_fit = resize_linear(before, cw, ch, "lanczos3")?;
+    let a_fit = resize_linear(after, cw, ch, "lanczos3")?;
+
+    let pad = 20u32;
+    let gap = if style == "sbs" { 12u32 } else { 0u32 };
+    let out_w = if style == "sbs" { cw * 2 + pad * 2 + gap } else { cw + pad * 2 };
+    let out_h = ch + pad * 2;
+    let mut canvas = RgbaImage::from_pixel(out_w, out_h, image::Rgba([10, 13, 28, 255]));
+
+    // Subtle accent border around frame
+    let accent = image::Rgba([79, 140, 255, 255]);
+    if style == "sbs" {
+        image::imageops::overlay(&mut canvas, &b_fit, pad as i64, pad as i64);
+        image::imageops::overlay(&mut canvas, &a_fit, (pad + cw + gap) as i64, pad as i64);
+        for y in pad..pad + ch {
+            canvas.put_pixel(pad + cw + gap / 2, y, accent);
+        }
+    } else {
+        let mid = cw / 2;
+        image::imageops::overlay(&mut canvas, &a_fit, pad as i64, pad as i64);
+        let left_half = image::imageops::crop_imm(&b_fit, 0, 0, mid, ch).to_image();
+        image::imageops::overlay(&mut canvas, &left_half, pad as i64, pad as i64);
+        for y in pad..pad + ch {
+            for dx in 0..3 {
+                canvas.put_pixel((pad + mid + dx).min(out_w - 1), y, image::Rgba([236, 239, 253, 255]));
+            }
+        }
+    }
+    // Outer thin accent hairline
+    for x in (pad - 2)..(out_w - pad + 2) {
+        canvas.put_pixel(x, pad - 2, accent);
+        canvas.put_pixel(x, out_h - pad + 1, accent);
+    }
+    Ok(canvas)
+}
+
+fn encode_image_bytes(
     img: &RgbaImage,
-    path: &Path,
     format: &str,
-    quality: u8,
+    q: u8,
     webp_lossless: bool,
     png_compression: &str,
     png_16bit: bool,
-    metadata_src: Option<&Path>,
-) -> AppResult<()> {
-    let q = quality.clamp(35, 100);
+) -> AppResult<Vec<u8>> {
     let alpha = has_alpha(img);
     let mut encoded: Vec<u8> = Vec::new();
-
     match format {
         "jpg" | "jpeg" => {
             let rgb = DynamicImage::ImageRgba8(img.clone()).to_rgb8();
@@ -958,20 +1033,16 @@ pub fn save_encoded(
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cur, q).encode_image(&rgb)?;
         }
         "webp" => {
-            let encoder = if alpha {
-                webp::Encoder::from_rgba(img.as_raw(), img.width(), img.height())
+            if alpha {
+                let encoder = webp::Encoder::from_rgba(img.as_raw(), img.width(), img.height());
+                let mem = if webp_lossless { encoder.encode_lossless() } else { encoder.encode(q as f32) };
+                encoded = mem.to_vec();
             } else {
                 let rgb = DynamicImage::ImageRgba8(img.clone()).to_rgb8();
-                let mem = if webp_lossless {
-                    webp::Encoder::from_rgb(rgb.as_raw(), img.width(), img.height()).encode_lossless()
-                } else {
-                    webp::Encoder::from_rgb(rgb.as_raw(), img.width(), img.height()).encode(q as f32)
-                };
+                let encoder = webp::Encoder::from_rgb(rgb.as_raw(), img.width(), img.height());
+                let mem = if webp_lossless { encoder.encode_lossless() } else { encoder.encode(q as f32) };
                 encoded = mem.to_vec();
-                return write_with_meta(&encoded, path, format, metadata_src);
-            };
-            let mem = if webp_lossless { encoder.encode_lossless() } else { encoder.encode(q as f32) };
-            encoded = mem.to_vec();
+            }
         }
         "avif" => {
             let pixels: Vec<rgb::RGBA8> = img
@@ -1045,6 +1116,48 @@ pub fn save_encoded(
             } else {
                 DynamicImage::ImageRgba8(img.clone()).to_rgb8().write_with_encoder(enc)?;
             }
+        }
+    }
+    Ok(encoded)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn save_encoded(
+    img: &RgbaImage,
+    path: &Path,
+    format: &str,
+    quality: u8,
+    webp_lossless: bool,
+    png_compression: &str,
+    png_16bit: bool,
+    max_file_size_kb: Option<u32>,
+    metadata_src: Option<&Path>,
+) -> AppResult<()> {
+    let q_max = quality.clamp(35, 100);
+    let mut encoded = encode_image_bytes(img, format, q_max, webp_lossless, png_compression, png_16bit)?;
+
+    // Binary search quality when a max file size target (KB) is set on lossy formats
+    if let Some(kb) = max_file_size_kb.filter(|&k| k > 0) {
+        let target_bytes = (kb as usize) * 1024;
+        let is_lossy_cap = matches!(format, "jpg" | "jpeg" | "avif") || (format == "webp" && !webp_lossless);
+        if is_lossy_cap && encoded.len() > target_bytes {
+            let mut lo = 35u8;
+            let mut hi = q_max;
+            let mut best = encode_image_bytes(img, format, lo, false, png_compression, false)?;
+            for _ in 0..6 {
+                if lo >= hi {
+                    break;
+                }
+                let mid = lo + (hi - lo).div_ceil(2);
+                let cand = encode_image_bytes(img, format, mid, false, png_compression, false)?;
+                if cand.len() <= target_bytes {
+                    best = cand;
+                    lo = mid;
+                } else {
+                    hi = mid.saturating_sub(1);
+                }
+            }
+            encoded = best;
         }
     }
 
@@ -1206,11 +1319,46 @@ mod tests {
         let wd = std::env::temp_dir().join(format!("magick-fmt-test-{}", crate::db::new_id()));
         std::fs::create_dir_all(&wd).unwrap();
         let p16 = wd.join("out16.png");
-        save_encoded(&cropped, &p16, "png", 95, false, "fast", true, None).unwrap();
+        save_encoded(&cropped, &p16, "png", 95, false, "fast", true, None, None).unwrap();
         assert!(p16.is_file() && std::fs::metadata(&p16).unwrap().len() > 100);
         let pico = wd.join("out.ico");
-        save_encoded(&cropped, &pico, "ico", 95, false, "fast", false, None).unwrap();
+        save_encoded(&cropped, &pico, "ico", 95, false, "fast", false, None, None).unwrap();
         assert!(pico.is_file() && std::fs::metadata(&pico).unwrap().len() > 500);
+        let _ = std::fs::remove_dir_all(&wd);
+    }
+
+    #[test]
+    fn brush_mask_max_size_and_comparison_sheet() {
+        let orig = RgbaImage::from_pixel(16, 16, Rgba([0, 0, 0, 255]));
+        let ai = RgbaImage::from_pixel(16, 16, Rgba([255, 255, 255, 255]));
+        let mask_img = RgbaImage::from_fn(16, 16, |x, _| {
+            if x < 8 { Rgba([0, 0, 0, 255]) } else { Rgba([255, 255, 255, 255]) }
+        });
+        let mut png_buf = Vec::new();
+        mask_img.write_to(&mut std::io::Cursor::new(&mut png_buf), image::ImageFormat::Png).unwrap();
+        let b64 = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png_buf));
+        let blended = apply_brush_mask(&orig, &ai, &b64).unwrap();
+        assert_eq!(blended.get_pixel(2, 2)[0], 0);
+        assert_eq!(blended.get_pixel(12, 2)[0], 255);
+
+        let sheet_sbs = render_comparison_sheet(&orig, &ai, "sbs").unwrap();
+        assert_eq!(sheet_sbs.dimensions(), (64 * 2 + 40 + 12, 64 + 40));
+        let sheet_split = render_comparison_sheet(&orig, &ai, "split").unwrap();
+        assert_eq!(sheet_split.dimensions(), (64 + 40, 64 + 40));
+
+        // Max file size cap test on noisy 256x256 JPG
+        let noisy = RgbaImage::from_fn(256, 256, |x, y| {
+            Rgba([((x * 13 ^ y * 7) % 255) as u8, ((x * 5 + y * 19) % 255) as u8, ((x ^ y * 11) % 255) as u8, 255])
+        });
+        let wd = std::env::temp_dir().join(format!("magick-cap-test-{}", crate::db::new_id()));
+        std::fs::create_dir_all(&wd).unwrap();
+        let uncapped = wd.join("uncapped.jpg");
+        save_encoded(&noisy, &uncapped, "jpg", 98, false, "fast", false, None, None).unwrap();
+        let uncapped_sz = std::fs::metadata(&uncapped).unwrap().len();
+        let capped = wd.join("capped.jpg");
+        save_encoded(&noisy, &capped, "jpg", 98, false, "fast", false, Some(32), None).unwrap();
+        let sz = std::fs::metadata(&capped).unwrap().len();
+        assert!(uncapped_sz > 32 * 1024 && sz <= 32 * 1024, "expected uncapped ({uncapped_sz}) > 32 KB and capped ({sz}) <= 32 KB");
         let _ = std::fs::remove_dir_all(&wd);
     }
 }

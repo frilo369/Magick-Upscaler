@@ -113,7 +113,7 @@ pub struct HistoryRow {
 
 fn seed_presets(conn: &Connection) -> AppResult<()> {
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM presets WHERE builtin = 1", [], |r| r.get(0))?;
-    if count >= 8 {
+    if count >= 9 {
         return Ok(());
     }
     let builtins = [
@@ -256,6 +256,25 @@ fn seed_presets(conn: &Connection) -> AppResult<()> {
                 "sharpenAmount": 0.15,
                 "format": "jpg",
                 "quality": 93
+            }),
+        ),
+        (
+            "builtin-chain-restore",
+            "Chain Restore Pro (UniScale → Nomos 8K)",
+            "Two-stage sequential pipeline: restores blur/artifacts first, then rebuilds 4× detail.",
+            "Restore",
+            serde_json::json!({
+                "model": "uniscale_restore",
+                "secondModel": "4xNomos8kSC",
+                "chainMode": "sequential",
+                "chainMidScale": 1.0,
+                "mode": "4",
+                "scale": 4,
+                "strength": 0.96,
+                "colorPreserve": 0.6,
+                "sharpenAmount": 0.14,
+                "clarity": 0.10,
+                "format": "png"
             }),
         ),
     ];

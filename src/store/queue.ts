@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { create } from "zustand";
 import { api } from "../lib/api";
-import type { HistogramData, ImageAnalysis, PickedImage, UpscaleDone, UpscaleOpts } from "../lib/types";
+import type { HistogramData, ImageAnalysis, PickedImage, QualityMetrics, UpscaleDone, UpscaleOpts } from "../lib/types";
 import { uid } from "../lib/util";
 import { getSetting } from "./settings";
 import { askConfirm, toast, toastError } from "./ui";
@@ -11,6 +11,7 @@ export interface ResultEntry extends UpscaleDone {
   liveToken?: string | null;
   diffToken?: string | null;
   liveHistogram?: HistogramData | null;
+  liveMetrics?: QualityMetrics | null;
 }
 
 export interface QueueJob extends PickedImage {
@@ -25,6 +26,13 @@ export interface QueueJob extends PickedImage {
   error?: string;
 }
 
+export interface BatchSummary {
+  count: number;
+  totalMp: number;
+  avgGainPct: number;
+  elapsedMs: number;
+}
+
 interface QueueState {
   jobs: QueueJob[];
   selected: string | null;
@@ -36,6 +44,7 @@ interface QueueState {
   batchDone: number;
   batchStartedAt: number | null;
   avgJobMs: number | null;
+  lastSummary: BatchSummary | null;
   previewPct: number;
   previewStage: string;
   historyRev: number;
@@ -52,6 +61,7 @@ export const useQueue = create<QueueState>(() => ({
   batchDone: 0,
   batchStartedAt: null,
   avgJobMs: null,
+  lastSummary: null,
   previewPct: 0,
   previewStage: "",
   historyRev: 0,
@@ -109,7 +119,7 @@ export async function addPaths(paths: string[]): Promise<QueueJob[]> {
   }
 }
 
-export async function pasteFromClipboard(): Promise<void> {
+export async function pasteFromClipboard(): Promise<QueueJob | null> {
   try {
     const picked = await api.clipboardPaste();
     const job: QueueJob = { ...picked, key: uid(), status: "idle", pct: 0, stage: "" };
@@ -118,8 +128,10 @@ export async function pasteFromClipboard(): Promise<void> {
       selected: job.key,
     }));
     toast("Pasted picture from clipboard", "success", 2000);
+    return job;
   } catch (e) {
     toastError(e);
+    return null;
   }
 }
 
@@ -194,9 +206,7 @@ async function maybeNotifyFinished(count: number, lastOutputName?: string) {
           ? `Finished upscaling ${lastOutputName ?? "picture"}.`
           : `Batch complete — upscaled ${count} pictures.`,
     });
-  } catch {
-    // Ignore notification errors on unsupported hosts
-  }
+  } catch {}
 }
 
 export async function runOneJob(job: QueueJob, globalOpts: UpscaleOpts): Promise<boolean> {
@@ -218,7 +228,7 @@ export async function runOneJob(job: QueueJob, globalOpts: UpscaleOpts): Promise
       status: "done",
       pct: 100,
       stage: "Done",
-      result: { ...done, liveToken: null, diffToken: null, liveHistogram: null },
+      result: { ...done, liveToken: null, diffToken: null, liveHistogram: null, liveMetrics: null },
       older,
     });
     useQueue.setState((s) => ({ historyRev: s.historyRev + 1 }));
@@ -244,17 +254,21 @@ export async function runBatch(globalOpts: UpscaleOpts, onlyKey?: string) {
     .jobs.filter((j) => (onlyKey ? j.key === onlyKey : j.status !== "done"));
   if (!targets.length) return;
 
+  const batchT0 = Date.now();
   useQueue.setState({
     busy: true,
     paused: false,
     stopping: false,
     batchTotal: targets.length,
     batchDone: 0,
-    batchStartedAt: Date.now(),
+    batchStartedAt: batchT0,
+    lastSummary: null,
   });
 
   let completed = 0;
   let totalMs = 0;
+  let totalMp = 0;
+  let gainSum = 0;
   let lastName: string | undefined;
   try {
     for (const t of targets) {
@@ -271,6 +285,11 @@ export async function runBatch(globalOpts: UpscaleOpts, onlyKey?: string) {
         completed++;
         lastName = latest.name;
         totalMs += Date.now() - t0;
+        const doneJob = jobOf(t.key);
+        if (doneJob?.result) {
+          totalMp += (doneJob.result.width * doneJob.result.height) / 1_000_000;
+          gainSum += doneJob.result.metrics?.sharpnessGainPct ?? 0;
+        }
         useQueue.setState({
           batchDone: completed,
           avgJobMs: totalMs / completed,
@@ -278,7 +297,16 @@ export async function runBatch(globalOpts: UpscaleOpts, onlyKey?: string) {
       }
     }
   } finally {
-    useQueue.setState({ busy: false, paused: false, stopping: false });
+    const summary: BatchSummary | null =
+      completed > 1
+        ? {
+            count: completed,
+            totalMp,
+            avgGainPct: Math.round((gainSum / completed) * 10) / 10,
+            elapsedMs: Date.now() - batchT0,
+          }
+        : null;
+    useQueue.setState({ busy: false, paused: false, stopping: false, lastSummary: summary });
   }
   if (completed > 1) {
     toast(`Upscaled ${completed} pictures`, "success");

@@ -36,6 +36,8 @@ export const SETTING_DEFAULTS: Record<string, any> = {
   "watch.folder": "",
   "watch.autoRun": true,
   "notify.onFinish": true,
+  "window.minimizeToTray": false,
+  "hotkey.quickClipboard": false,
   "upscale.opts": DEFAULT_OPTS,
 };
 

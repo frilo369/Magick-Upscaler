@@ -4,7 +4,9 @@ import { CSS } from "@dnd-kit/utilities";
 import {
   Check,
   Clipboard,
+  Columns2,
   Copy,
+  Download,
   ExternalLink,
   FolderOpen,
   ImagePlus,
@@ -26,7 +28,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CompareStage, type StageMode } from "../components/CompareStage";
 import { Inspector } from "../components/Inspector";
-import { api, imgUrl, pickFolders, pickPictures } from "../lib/api";
+import { api, imgUrl, pickFolders, pickPictures, pickSavePng } from "../lib/api";
 import { DEFAULT_OPTS, type EngineInfo, type PresetRow, type UpscaleOpts, type UpscalePreview } from "../lib/types";
 import { computeTargetSize, cx, formatBytes, formatDuration, uid } from "../lib/util";
 import {
@@ -141,7 +143,7 @@ export function Studio({
   presets: PresetRow[];
   onReloadPresets: () => Promise<void>;
 }) {
-  const { jobs, selected, copiedOpts, busy, paused, stopping, avgJobMs, previewPct, previewStage } = useQueue();
+  const { jobs, selected, copiedOpts, busy, paused, stopping, avgJobMs, lastSummary, previewPct, previewStage } = useQueue();
   const [globalOpts, setGlobalOpts] = useOpts();
   const [filter, setFilter] = useState<"all" | "pending" | "done">("all");
   const [stageMode, setStageMode] = useState<StageMode>("split");
@@ -236,6 +238,7 @@ export function Studio({
     vibrance: activeOpts.vibrance,
     warmth: activeOpts.warmth,
     resizeKernel: activeOpts.resizeKernel,
+    maskPngB64: activeOpts.maskPngB64,
   });
   const lastFinishRef = useRef<{ key: string; sig: string } | null>(null);
   useEffect(() => {
@@ -258,7 +261,9 @@ export function Studio({
               result: {
                 ...cur.result,
                 liveToken: res.token,
+                diffToken: null,
                 liveHistogram: res.histogram ?? null,
+                liveMetrics: res.metrics ?? null,
                 width: res.width,
                 height: res.height,
               },
@@ -324,7 +329,7 @@ export function Studio({
     try {
       setLiveBusy(true);
       const updated = await api.upscaleResave(job.key, { ...activeOpts, name: job.name.replace(/\.[^.]+$/, "") });
-      patchJob(job.key, { result: { ...updated, liveToken: null, diffToken: null, liveHistogram: null } });
+      patchJob(job.key, { result: { ...updated, liveToken: null, diffToken: null, liveHistogram: null, liveMetrics: null } });
       toast("Saved updated finishing to disk", "success", 2200);
     } catch (e) {
       toastError(e);
@@ -340,6 +345,8 @@ export function Studio({
       model: a.recommendedModel,
       secondModel: a.recommendedSecondModel,
       modelMix: a.recommendedModelMix,
+      chainMode: a.recommendedChainMode ?? "parallel",
+      chainMidScale: a.recommendedChainMidScale ?? 1.0,
       preDenoise: a.recommendedPreDenoise,
       colorPreserve: a.recommendedColorPreserve,
       sharpenAmount: a.recommendedSharpen,
@@ -437,7 +444,7 @@ export function Studio({
           <h2>Magick Upscaler Studio</h2>
           <p>
             Drop photos, wallpapers, game screenshots, anime, animated GIFs, or compressed web images here. Powered by
-            13 local neural models + Magick Auto analysis + linear-light finishing — 100% offline.
+            14 local neural models + Magick Auto analysis + linear-light finishing — 100% offline.
           </p>
           <div className="row wrap" style={{ justifyContent: "center", gap: 10 }}>
             <button className="btn primary lg" onClick={() => pickPictures().then(addPaths)}>
@@ -591,10 +598,41 @@ export function Studio({
 
       {job ? (
         <div className="col" style={{ minHeight: 0, minWidth: 0, gap: 8 }}>
+          {lastSummary && (
+            <div className="batch-banner">
+              <Check size={14} color="var(--success)" />
+              <span className="grow">
+                <b>Batch complete:</b> {lastSummary.count} {lastSummary.count === 1 ? "image" : "images"} ·{" "}
+                {lastSummary.totalMp.toFixed(1)} MP · avg {lastSummary.avgGainPct >= 0 ? "+" : ""}
+                {lastSummary.avgGainPct.toFixed(0)}% detail · {formatDuration(lastSummary.elapsedMs)}
+              </span>
+              {doneCount > 0 && (
+                <button
+                  className="btn sm"
+                  onClick={() => {
+                    const firstDone = jobs.find((j) => j.status === "done" && j.result);
+                    if (firstDone?.result) api.revealPath(firstDone.result.output).catch(toastError);
+                  }}
+                >
+                  <FolderOpen /> Open Output
+                </button>
+              )}
+              <button
+                className="icon-btn sm"
+                title="Dismiss"
+                aria-label="Dismiss batch summary"
+                onClick={() => useQueue.setState({ lastSummary: null })}
+              >
+                <X />
+              </button>
+            </div>
+          )}
+
           <CompareStage
             mode={stageMode}
             setMode={setStageMode}
             beforeToken={job.token}
+            origToken={job.result?.origToken ?? null}
             afterToken={job.result ? job.result.liveToken ?? job.result.token : null}
             diffToken={job.result?.diffToken ?? null}
             previewData={previewData}
@@ -623,6 +661,8 @@ export function Studio({
             flipV={activeOpts.flipV}
             onChangeCrop={(c) => setActiveOpts({ crop: c })}
             onChangeTransform={(p) => setActiveOpts(p)}
+            maskPngB64={activeOpts.maskPngB64}
+            onChangeMask={(m) => setActiveOpts({ maskPngB64: m })}
             onRunPreview={() => runPreview("preview")}
             onRunArena={() => runPreview("arena")}
             onRequestDiff={requestDiff}
@@ -634,16 +674,90 @@ export function Studio({
             }
           />
 
-          <div className="panel row" style={{ padding: "7px 12px", fontSize: 12, gap: 6 }}>
+          <div className="panel row wrap" style={{ padding: "7px 12px", fontSize: 12, gap: 6 }}>
             {job.result ? (
               <>
                 <span className="badge accent">
                   {job.width}×{job.height} → {job.result.width}×{job.result.height}
                 </span>
+                {(() => {
+                  const m = job.result.liveMetrics ?? job.result.metrics;
+                  if (!m) return null;
+                  return (
+                    <>
+                      <span className="badge" title={`Acutance ${m.acutance.toFixed(1)}`}>
+                        Detail {m.sharpnessGainPct >= 0 ? "+" : ""}
+                        {Math.round(m.sharpnessGainPct)}%
+                      </span>
+                      <span className="badge" title="Structural fidelity vs original">
+                        Fidelity {Math.round(m.fidelityPct)}%
+                      </span>
+                      <span className="badge" title="Mean perceptual chroma shift">
+                        ΔColor {m.chromaDelta.toFixed(1)}
+                      </span>
+                    </>
+                  );
+                })()}
                 <span className="muted ellipsis grow">
                   {formatBytes(job.size)} → {formatBytes(job.result.outSize)} · {formatDuration(job.result.ms)} (
                   {job.result.mpPerSec.toFixed(1)} MP/s)
                 </span>
+                <button
+                  className="btn sm"
+                  title="Export or copy Before/After comparison sheet"
+                  onClick={(e) => {
+                    const resOut = job.result!.output;
+                    contextMenu(e, [
+                      {
+                        label: "Copy Split Comparison",
+                        icon: <Columns2 />,
+                        onClick: () =>
+                          api
+                            .upscaleExportCompare(job.key, job.path, resOut, "split", true, null)
+                            .then(() => toast("Copied split comparison to clipboard", "success"))
+                            .catch(toastError),
+                      },
+                      {
+                        label: "Copy Side-by-Side Comparison",
+                        icon: <Columns2 />,
+                        onClick: () =>
+                          api
+                            .upscaleExportCompare(job.key, job.path, resOut, "sbs", true, null)
+                            .then(() => toast("Copied side-by-side comparison to clipboard", "success"))
+                            .catch(toastError),
+                      },
+                      { separator: true },
+                      {
+                        label: "Save Split PNG…",
+                        icon: <Download />,
+                        onClick: async () => {
+                          const base = job.name.replace(/\.[^.]+$/, "");
+                          const dest = await pickSavePng(`${base}-compare-split.png`);
+                          if (!dest) return;
+                          api
+                            .upscaleExportCompare(job.key, job.path, resOut, "split", false, dest)
+                            .then((saved) => toast(`Saved comparison: ${saved}`, "success"))
+                            .catch(toastError);
+                        },
+                      },
+                      {
+                        label: "Save Side-by-Side PNG…",
+                        icon: <Download />,
+                        onClick: async () => {
+                          const base = job.name.replace(/\.[^.]+$/, "");
+                          const dest = await pickSavePng(`${base}-compare-sbs.png`);
+                          if (!dest) return;
+                          api
+                            .upscaleExportCompare(job.key, job.path, resOut, "sbs", false, dest)
+                            .then((saved) => toast(`Saved comparison: ${saved}`, "success"))
+                            .catch(toastError);
+                        },
+                      },
+                    ]);
+                  }}
+                >
+                  <Columns2 /> Compare Card
+                </button>
                 <button className="btn sm" onClick={() => api.openTarget(job.result!.output).catch(toastError)}>
                   <ExternalLink /> Open
                 </button>
@@ -699,7 +813,8 @@ export function Studio({
         models={models}
         presets={presets}
         onSavePreset={async (name) => {
-          await api.presetsSave(name, "Custom user recipe", "Custom", JSON.stringify(activeOpts));
+          const { maskPngB64: _m, crop: _c, name: _n, baseDir: _b, ...cleanOpts } = activeOpts;
+          await api.presetsSave(name, "Custom user recipe", "Custom", JSON.stringify(cleanOpts));
           await onReloadPresets();
           toast(`Saved recipe “${name}”`, "success");
         }}

@@ -19,5 +19,6 @@ Models (src-tauri/engine/models/)
   4x_NMKD-Siax_200k    "4x_NMKD-Siax_200k" by N00MKRAD (NMKD)
   4xLSDIRplusC         "4xLSDIRplusC" by Philip Hofmann (phhofm)
   4xHFA2k              "4xHFA2k" by Philip Hofmann (phhofm)
+  uniscale_restore     "UniScale Restore" by Philip Hofmann / Upscayl custom-models
 
 All models are bundled locally for private, offline, non-commercial personal use.

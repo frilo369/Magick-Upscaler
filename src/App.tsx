@@ -9,7 +9,7 @@ import { History } from "./modules/History";
 import { Models } from "./modules/Models";
 import { Settings } from "./modules/Settings";
 import { Studio } from "./modules/Studio";
-import { addPaths, runBatch, useQueue } from "./store/queue";
+import { addPaths, pasteFromClipboard, runBatch, useQueue } from "./store/queue";
 import { getSetting, useSettings } from "./store/settings";
 import { goTab, useUI } from "./store/ui";
 
@@ -57,6 +57,7 @@ export function App() {
   useEffect(() => {
     let unWatch: (() => void) | undefined;
     let unOpen: (() => void) | undefined;
+    let unClip: (() => void) | undefined;
     if (typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__) {
       listen<{ path: string }>("magick://watch-file", async (ev) => {
         const added = await addPaths([ev.payload.path]);
@@ -80,10 +81,24 @@ export function App() {
           unOpen = fn;
         })
         .catch(() => {});
+
+      listen("magick://quick-clipboard", async () => {
+        goTab("studio");
+        const pasted = await pasteFromClipboard();
+        if (pasted && !useQueue.getState().busy) {
+          const curOpts = { ...DEFAULT_OPTS, ...(getSetting("upscale.opts") ?? {}) };
+          runBatch(curOpts, pasted.key);
+        }
+      })
+        .then((fn) => {
+          unClip = fn;
+        })
+        .catch(() => {});
     }
     return () => {
       unWatch?.();
       unOpen?.();
+      unClip?.();
     };
   }, []);
 

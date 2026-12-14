@@ -5,6 +5,7 @@ Built with **Tauri 2 + Rust + React 19 + TypeScript + Zustand + Vite**.
 
 ## Commands (run from repo root)
 
+- `node scripts/check.cjs` — full offline verification (`typecheck` → `cargo test --lib` → `pnpm build` → `node scripts/test-ui.cjs`)
 - `corepack pnpm dev` — run Vite + Tauri dev (`corepack pnpm tauri dev`)
 - `corepack pnpm typecheck` — TypeScript check
 - `corepack pnpm build` — build production frontend (`dist/`)
@@ -17,9 +18,9 @@ Built with **Tauri 2 + Rust + React 19 + TypeScript + Zustand + Vite**.
 
 ## Layout
 
-- `src-tauri/engine/` — bundled `upscayl-bin.exe` + 13 curated `.param`/`.bin` models (no runtime downloads)
+- `src-tauri/engine/` — bundled `upscayl-bin.exe` + 14 curated `.param`/`.bin` models including `uniscale_restore` (no runtime downloads)
 - `src-tauri/installer/` — Cozy Night NSIS `sidebar.bmp` and `header.bmp`
-- `src-tauri/src/` — `analyze.rs` (Magick Auto CV), `gif_upscale.rs` (animated GIFs), `shell_ext.rs` (Explorer right-click menu), `finish.rs` (linear-light DSP, crop/transform, histogram, 16-bit PNG/ICO/AVIF/WebP), `upscale.rs`, `engine.rs`, `models.rs`, `db.rs`, `protocol.rs`, `watch.rs`, `state.rs`, `error.rs`, `lib.rs`
+- `src-tauri/src/` — `analyze.rs` (Magick Auto CV), `metrics.rs` (Sharpness/Fidelity/Chroma metrics), `tray.rs` (System tray + global `Ctrl+Alt+U` hotkey), `gif_upscale.rs` (animated GIFs), `shell_ext.rs` (Explorer right-click menu), `finish.rs` (linear-light DSP, brush masking, comparison sheet, target max KB cap, crop/transform, histogram, 16-bit PNG/ICO/AVIF/WebP), `upscale.rs`, `engine.rs`, `models.rs`, `db.rs`, `protocol.rs`, `watch.rs`, `state.rs`, `error.rs`, `lib.rs`
 - `src/` — `modules/` (`Studio`, `Models`, `History`, `Settings`), `components/` (`Shell`, `Theme`, `CompareStage`, `Inspector`, `Histogram`, `Overlays`), `store/`, `lib/`, `styles/`
 
 ## Rules & Conventions

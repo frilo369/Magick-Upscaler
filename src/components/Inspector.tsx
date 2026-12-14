@@ -60,10 +60,29 @@ export function Inspector({
   defaultOutDir: string;
 }) {
   const [tab, setTab] = useState<InspectorTab>("ai");
+  const [modelQuery, setModelQuery] = useState("");
+  const [modelCat, setModelCat] = useState<string>("all");
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState("");
   const [selectedPresetId, setSelectedPresetId] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const filteredModels = models.filter((m) => {
+    const catMatch =
+      modelCat === "all" ||
+      (modelCat === "photo" && (m.category === "photo" || m.category === "universal")) ||
+      (modelCat === "restore" && m.category === "restore") ||
+      (modelCat === "anime" && (m.category === "anime" || m.category === "art")) ||
+      (modelCat === "fast" && m.category === "fast");
+    if (!catMatch) return false;
+    const q = modelQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      m.name.toLowerCase().includes(q) ||
+      m.desc.toLowerCase().includes(q) ||
+      m.tags.some((t) => t.toLowerCase().includes(q))
+    );
+  });
 
   const [ow, oh] = computeTargetSize(sampleSize[0], sampleSize[1], opts);
   const scaleLabel = opts.mode === "custom" ? `${ow}x${oh}` : `${opts.mode}x`;
@@ -257,28 +276,66 @@ export function Inspector({
               <span>Primary AI Model</span>
               <span className="badge accent">{models.find((m) => m.id === opts.model)?.nativeScale ?? 4}× Native</span>
             </div>
-            <div className="col" style={{ gap: 5, maxHeight: 200, overflowY: "auto", paddingRight: 2 }}>
-              {models.map((m) => (
+            <input
+              className="input"
+              placeholder="Search models…"
+              aria-label="Search AI models"
+              value={modelQuery}
+              onChange={(e) => setModelQuery(e.target.value)}
+            />
+            <div className="row wrap" style={{ gap: 4 }}>
+              {(
+                [
+                  ["all", "All"],
+                  ["photo", "Photo"],
+                  ["restore", "Restore"],
+                  ["anime", "Anime"],
+                  ["fast", "Fast"],
+                ] as const
+              ).map(([catId, label]) => (
                 <button
-                  key={m.id}
-                  className={cx("model-card-mini", opts.model === m.id && "on")}
-                  onClick={() => setOpts({ model: m.id })}
+                  key={catId}
+                  className={cx("chip", modelCat === catId && "on")}
+                  style={{ height: 22, padding: "0 8px", fontSize: 11 }}
+                  onClick={() => setModelCat(catId)}
                 >
-                  <div className="row" style={{ justifyContent: "space-between" }}>
-                    <b style={{ fontSize: 12.5 }}>{m.name}</b>
-                    {opts.model === m.id && <Check size={14} color="var(--accent)" />}
-                  </div>
-                  <span>{m.desc}</span>
+                  {label}
                 </button>
               ))}
+            </div>
+            <div className="col" style={{ gap: 5, maxHeight: 200, overflowY: "auto", paddingRight: 2 }}>
+              {filteredModels.length ? (
+                filteredModels.map((m) => (
+                  <button
+                    key={m.id}
+                    className={cx("model-card-mini", opts.model === m.id && "on")}
+                    onClick={() => setOpts({ model: m.id })}
+                  >
+                    <div className="row" style={{ justifyContent: "space-between" }}>
+                      <b style={{ fontSize: 12.5 }}>{m.name}</b>
+                      {opts.model === m.id && <Check size={14} color="var(--accent)" />}
+                    </div>
+                    <span>{m.desc}</span>
+                  </button>
+                ))
+              ) : (
+                <span className="faint" style={{ fontSize: 11.5, padding: "6px 2px" }}>
+                  No matching models
+                </span>
+              )}
             </div>
 
             <div className="sec-label">
               <span>Hybrid Model Blending</span>
-              {opts.secondModel && <span className="badge">{Math.round(opts.modelMix * 100)}% Mix</span>}
+              {opts.secondModel && (
+                <span className="badge">
+                  {opts.chainMode === "sequential" ? "2-Stage Chain" : `${Math.round(opts.modelMix * 100)}% Mix`}
+                </span>
+              )}
             </div>
             <select
               className="select-native"
+              aria-label="Hybrid blending model"
               value={opts.secondModel ?? ""}
               onChange={(e) => setOpts({ secondModel: e.target.value || null })}
             >
@@ -287,20 +344,55 @@ export function Inspector({
                 .filter((m) => m.id !== opts.model)
                 .map((m) => (
                   <option key={m.id} value={m.id}>
-                    Blend with {m.name}
+                    {opts.chainMode === "sequential" ? `Chain → ${m.name}` : `Blend with ${m.name}`}
                   </option>
                 ))}
             </select>
             {opts.secondModel && (
-              <Slider
-                label="Blend Weight (Model 2)"
-                value={opts.modelMix}
-                min={0.05}
-                max={0.95}
-                step={0.05}
-                fmt={(v) => `${Math.round(v * 100)}%`}
-                onChange={(v) => setOpts({ modelMix: v })}
-              />
+              <>
+                <div className="segmented" style={{ width: "100%", justifyContent: "space-between" }}>
+                  <button
+                    className={cx(opts.chainMode !== "sequential" && "on")}
+                    style={{ flex: 1, justifyContent: "center" }}
+                    onClick={() => setOpts({ chainMode: "parallel" })}
+                  >
+                    Parallel Blend
+                  </button>
+                  <button
+                    className={cx(opts.chainMode === "sequential" && "on")}
+                    style={{ flex: 1, justifyContent: "center" }}
+                    onClick={() => setOpts({ chainMode: "sequential" })}
+                  >
+                    Sequential Chain
+                  </button>
+                </div>
+                {opts.chainMode === "sequential" ? (
+                  <div className="col" style={{ gap: 4 }}>
+                    <select
+                      className="select-native"
+                      aria-label="Stage 1 Scale"
+                      value={opts.chainMidScale}
+                      onChange={(e) => setOpts({ chainMidScale: Number(e.target.value) })}
+                    >
+                      <option value={1}>Stage 1: 1× Restore First</option>
+                      <option value={2}>Stage 1: 2× Half-Step Upscale</option>
+                    </select>
+                    <span className="faint" style={{ fontSize: 11 }}>
+                      Runs Primary → Secondary sequentially on GPU
+                    </span>
+                  </div>
+                ) : (
+                  <Slider
+                    label="Blend Weight (Model 2)"
+                    value={opts.modelMix}
+                    min={0.05}
+                    max={0.95}
+                    step={0.05}
+                    fmt={(v) => `${Math.round(v * 100)}%`}
+                    onChange={(v) => setOpts({ modelMix: v })}
+                  />
+                )}
+              </>
             )}
 
             <div className="sec-label">Output Scale &amp; Target Size</div>
@@ -342,8 +434,12 @@ export function Inspector({
                   {[
                     ["1080p", 1920, 1080],
                     ["1440p", 2560, 1440],
+                    ["UW 3440", 3440, 1440],
                     ["4K", 3840, 2160],
+                    ["5K", 5120, 2880],
                     ["8K", 7680, 4320],
+                    ["Phone", 1080, 2400],
+                    ["Square", 1024, 1024],
                   ].map(([l, pw, ph]) => (
                     <button key={String(l)} className="btn sm" onClick={() => setOpts({ width: pw as number, height: ph as number })}>
                       {l}
@@ -579,15 +675,56 @@ export function Inspector({
             )}
 
             {(opts.format === "jpg" || opts.format === "avif" || (opts.format === "webp" && !opts.webpLossless)) && (
-              <Slider
-                label="Encoder Quality"
-                value={opts.quality}
-                min={50}
-                max={100}
-                step={1}
-                fmt={(v) => `${v}%`}
-                onChange={(v) => setOpts({ quality: v })}
-              />
+              <>
+                <Slider
+                  label="Encoder Quality"
+                  value={opts.quality}
+                  min={50}
+                  max={100}
+                  step={1}
+                  fmt={(v) => `${v}%`}
+                  onChange={(v) => setOpts({ quality: v })}
+                />
+                <div className="col" style={{ gap: 5 }}>
+                  <div className="sec-label" style={{ paddingTop: 2 }}>
+                    <span>Target Max File Size</span>
+                    {opts.maxFileSizeKb ? <span className="badge accent">{opts.maxFileSizeKb} KB</span> : null}
+                  </div>
+                  <div className="row wrap" style={{ gap: 4 }}>
+                    {(
+                      [
+                        ["Off", null],
+                        ["2 MB Web", 2000],
+                        ["8 MB Discord", 8000],
+                        ["10 MB", 10000],
+                      ] as const
+                    ).map(([label, kb]) => (
+                      <button
+                        key={label}
+                        className={cx("chip", opts.maxFileSizeKb === kb && "on")}
+                        style={{ height: 22, padding: "0 8px", fontSize: 11 }}
+                        onClick={() => setOpts({ maxFileSizeKb: kb })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                    <input
+                      className="input"
+                      type="number"
+                      min={50}
+                      max={50000}
+                      placeholder="KB"
+                      aria-label="Custom max size KB"
+                      style={{ width: 72, height: 24, fontSize: 11, padding: "0 6px" }}
+                      value={opts.maxFileSizeKb ?? ""}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setOpts({ maxFileSizeKb: e.target.value && val > 0 ? Math.min(50000, Math.max(50, Math.round(val))) : null });
+                      }}
+                    />
+                  </div>
+                </div>
+              </>
             )}
 
             <div className="sec-label">Output Destination</div>
@@ -598,21 +735,34 @@ export function Inspector({
             </select>
 
             {opts.outMode === "custom" && (
-              <div className="row" style={{ gap: 6 }}>
-                <FolderOpen size={14} className="faint" />
-                <span className="ellipsis grow" style={{ fontSize: 12 }} title={opts.outDir || defaultOutDir}>
-                  {opts.outDir || defaultOutDir || "Pictures\\Magick Upscaled"}
-                </span>
-                <button
-                  className="btn sm"
-                  onClick={async () => {
-                    const d = await pickSingleFolder("Choose output folder");
-                    if (d) setOpts({ outDir: d });
-                  }}
-                >
-                  Change
-                </button>
-              </div>
+              <>
+                <div className="row" style={{ gap: 6 }}>
+                  <FolderOpen size={14} className="faint" />
+                  <span className="ellipsis grow" style={{ fontSize: 12 }} title={opts.outDir || defaultOutDir}>
+                    {opts.outDir || defaultOutDir || "Pictures\\Magick Upscaled"}
+                  </span>
+                  <button
+                    className="btn sm"
+                    onClick={async () => {
+                      const d = await pickSingleFolder("Choose output folder");
+                      if (d) setOpts({ outDir: d });
+                    }}
+                  >
+                    Change
+                  </button>
+                </div>
+                <label className="toggle-row">
+                  <span className="grow">
+                    Preserve subfolder tree
+                    <small>Mirrors nested folder hierarchy under output</small>
+                  </span>
+                  <button
+                    type="button"
+                    className={cx("toggle", opts.preserveTree && "on")}
+                    onClick={() => setOpts({ preserveTree: !opts.preserveTree })}
+                  />
+                </label>
+              </>
             )}
 
             {opts.outMode === "subfolder" && (

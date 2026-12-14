@@ -28,6 +28,8 @@ export function Settings({ engine, onReloadEngine }: { engine: EngineInfo | null
   const watchFolder = useSetting<string>("watch.folder");
   const watchAutoRun = useSetting<boolean>("watch.autoRun");
   const notifyOnFinish = useSetting<boolean>("notify.onFinish");
+  const minimizeToTray = useSetting<boolean>("window.minimizeToTray");
+  const quickClipboard = useSetting<boolean>("hotkey.quickClipboard");
 
   const [shellMenu, setShellMenu] = useState(false);
 
@@ -209,6 +211,39 @@ export function Settings({ engine, onReloadEngine }: { engine: EngineInfo | null
             <button type="button" className={cx("toggle", notifyOnFinish && "on")} onClick={() => set("notify.onFinish", !notifyOnFinish)} />
           </label>
 
+          <label className="toggle-row">
+            <span className="grow">
+              Minimize to System Tray on Close
+              <small>Keeps the hub ready in the background; quit from tray menu</small>
+            </span>
+            <button
+              type="button"
+              className={cx("toggle", minimizeToTray && "on")}
+              onClick={() => set("window.minimizeToTray", !minimizeToTray)}
+            />
+          </label>
+
+          <label className="toggle-row">
+            <span className="grow">
+              Global Quick-Upscale Clipboard Hotkey (Ctrl+Alt+U)
+              <small>Opens studio, pastes clipboard image, and upscales from anywhere</small>
+            </span>
+            <button
+              type="button"
+              className={cx("toggle", quickClipboard && "on")}
+              onClick={() => {
+                const next = !quickClipboard;
+                api
+                  .shortcutConfigure(next)
+                  .then((ok) => {
+                    set("hotkey.quickClipboard", ok);
+                    toast(ok ? "Global shortcut Ctrl+Alt+U enabled" : "Global shortcut disabled", "success");
+                  })
+                  .catch(toastError);
+              }}
+            />
+          </label>
+
           <div className="row" style={{ paddingTop: 6, borderTop: "1px solid var(--border)" }}>
             <Eye size={16} color="var(--accent)" />
             <b style={{ fontSize: 15 }}>Watch Folder (Auto-Queue)</b>
@@ -259,8 +294,10 @@ export function Settings({ engine, onReloadEngine }: { engine: EngineInfo | null
               ["Space (hold)", "Temporarily show original Before image"],
               ["L", "Toggle floating 3.5× split Loupe lens"],
               ["C", "Toggle interactive Crop & Transform mode"],
+              ["M", "Toggle Selective AI Brush Mask mode"],
               ["P", "Toggle nearest-neighbor pixel grid"],
               ["+ / - / 0", "Zoom in / Zoom out / Fit to window"],
+              ["Ctrl + Alt + U", "Global quick-upscale clipboard image (system-wide)"],
               ["Delete", "Remove selected item from queue"],
             ].map(([k, d]) => (
               <div key={k} className="row">
@@ -270,8 +307,8 @@ export function Settings({ engine, onReloadEngine }: { engine: EngineInfo | null
             ))}
           </div>
           <div className="faint" style={{ fontSize: 11.5, marginTop: "auto", paddingTop: 10, borderTop: "1px solid var(--border)" }}>
-            Magick Upscaler v2.0.0 · Powered by Upscayl NCNN Vulkan, Real-ESRGAN, Nomos 8K, UltraSharp, Remacri, HFA2k,
-            Magick Auto CV Analyzer, Animated GIF pipeline, and SIMD Linear-Light Finishing. 100% local &amp; offline.
+            Magick Upscaler v3.0.0 · Powered by 14 local AI models (incl. UniScale Restore), Sequential Chaining,
+            Interactive Brush Masking, Magick Auto CV Analyzer, Animated GIF pipeline, and SIMD Linear-Light Finishing. 100% local &amp; offline.
           </div>
         </section>
       </div>

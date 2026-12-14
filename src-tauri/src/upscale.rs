@@ -1,7 +1,8 @@
 use crate::db::{clear_history, delete_history, delete_history_by_out_path, delete_preset, has_history_output, insert_history, list_history, list_presets, new_id, now_ms, save_preset, HistoryRow, PresetRow};
 use crate::engine::{cancel_job, engine_dir, gpu_lock, gpus_with_stats, pick_gpu, run_ncnn, GpuInfo, Job};
 use crate::error::{fail, AppError, AppResult};
-use crate::finish::{apply_crop_and_transform, apply_post_fx, bilateral_denoise, blend_linear, bleed_alpha_edges, compute_histogram, diff_heatmap, has_alpha, open_upright, preserve_color, probe_dimensions, resize_cover_linear, resize_linear, save_encoded, save_fast_png, CropRect, FinishOpts, HistogramData};
+use crate::finish::{apply_brush_mask, apply_crop_and_transform, apply_post_fx, bilateral_denoise, blend_linear, bleed_alpha_edges, compute_histogram, diff_heatmap, has_alpha, open_upright, preserve_color, probe_dimensions, render_comparison_sheet, resize_cover_linear, resize_linear, save_encoded, save_fast_png, CropRect, FinishOpts, HistogramData};
+use crate::metrics::{compute_quality_metrics, QualityMetrics};
 use crate::models::{list_all_models, resolve_model, ModelInfo};
 use crate::state::{ext_of, safe_name, AppState, LockExt};
 use image::{DynamicImage, RgbaImage};
@@ -130,6 +131,8 @@ pub struct UpscaleOpts {
     pub model: String,
     pub second_model: Option<String>,
     pub model_mix: f32,
+    pub chain_mode: String, // "parallel" | "sequential"
+    pub chain_mid_scale: f32,
     pub mode: String, // "1.5" | "2" | "3" | "4" | "6" | "8" | "custom"
     pub scale: f32,
     pub width: Option<u32>,
@@ -169,6 +172,7 @@ pub struct UpscaleOpts {
     pub vibrance: f32,
     pub warmth: f32,
     pub resize_kernel: String,
+    pub mask_png_b64: Option<String>,
 
     // Export
     pub format: String,
@@ -176,6 +180,7 @@ pub struct UpscaleOpts {
     pub webp_lossless: bool,
     pub png_compression: String,
     pub png_16bit: bool,
+    pub max_file_size_kb: Option<u32>,
     pub out_mode: String, // "custom" | "same_folder" | "subfolder"
     pub out_dir: Option<String>,
     pub subfolder_name: String,
@@ -195,6 +200,8 @@ impl Default for UpscaleOpts {
             model: "4xNomos8kSC".into(),
             second_model: None,
             model_mix: 0.35,
+            chain_mode: "parallel".into(),
+            chain_mid_scale: 1.0,
             mode: "4".into(),
             scale: 4.0,
             width: Some(3840),
@@ -232,12 +239,14 @@ impl Default for UpscaleOpts {
             vibrance: 0.0,
             warmth: 0.0,
             resize_kernel: "lanczos3".into(),
+            mask_png_b64: None,
 
             format: "png".into(),
             quality: 94,
             webp_lossless: false,
             png_compression: "fast".into(),
             png_16bit: false,
+            max_file_size_kb: None,
             out_mode: "custom".into(),
             out_dir: None,
             subfolder_name: "Upscaled".into(),
@@ -523,7 +532,7 @@ pub async fn clipboard_paste_image(app: AppHandle) -> AppResult<Picked> {
         let img = cb.get_image().map_err(|_| AppError::Msg("No image found on the clipboard.".into()))?;
         let rgba = RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned())
             .ok_or_else(|| AppError::Msg("Invalid clipboard image buffer.".into()))?;
-        let name = format!("clipboard-{}.png", chrono::Local::now().format("%H%M%S"));
+        let name = format!("clipboard-{}-{}.png", chrono::Local::now().format("%H%M%S"), &new_id()[..4]);
         let path = wd.join(&name);
         save_fast_png(&rgba, &path)?;
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -679,13 +688,13 @@ fn run_ai_stage(
     progress: &dyn Fn(f32, &str),
 ) -> AppResult<RgbaImage> {
     let (pw, ph) = pre_rgba.dimensions();
-    let req_ratio = (tw as f32 / pw as f32).max(th as f32 / ph as f32);
-    let do_multipass = opts.multi_pass && req_ratio > (m1.native_scale as f32 * 1.15);
+    let req_ratio = (tw as f32 / pw.max(1) as f32).max(th as f32 / ph.max(1) as f32);
+    let might_multipass = opts.multi_pass && req_ratio > (m1.native_scale as f32 * 1.15);
 
     // Ensure Pass 1 doesn't blow MAX_SIDE / MAX_PIXELS
     let mut pass1_input = pre_rgba.clone();
     let n1 = m1.native_scale;
-    if check_size(pw * n1, ph * n1).is_err() {
+    if check_size(pw.saturating_mul(n1), ph.saturating_mul(n1)).is_err() {
         let f = (MAX_SIDE as f64 / (pw as f64 * n1 as f64))
             .min(MAX_SIDE as f64 / (ph as f64 * n1 as f64))
             .min((MAX_PIXELS as f64 / (pw as f64 * ph as f64 * (n1 * n1) as f64)).sqrt())
@@ -695,14 +704,33 @@ fn run_ai_stage(
         pass1_input = resize_linear(&pass1_input, sw, sh, &opts.resize_kernel)?;
     }
 
-    let has_hybrid = m2.is_some() && opts.model_mix > 0.01 && opts.model_mix < 0.99;
-    let pass1_weight = if do_multipass { 0.45 } else if has_hybrid { 0.45 } else { 0.85 };
+    let is_seq = m2.is_some() && opts.chain_mode == "sequential";
+    let has_hybrid = !is_seq && m2.is_some() && opts.model_mix > 0.01 && opts.model_mix < 0.99;
+    let pass1_weight = if is_seq || might_multipass || has_hybrid { 0.45 } else { 0.85 };
 
     let mut pass1_out = run_single_neural_pass(engine_dir, gpu, job, &pass1_input, m1, opts, wd, "p1a", &|p| {
-        progress(5.0 + p * (pass1_weight * 0.95), "Upscaling (Pass 1)")
+        let label = if is_seq { "Chain Stage 1 (Restore)" } else { "Upscaling (Pass 1)" };
+        progress(5.0 + p * (pass1_weight * 0.95), label)
     })?;
 
-    if let Some(model2) = m2.filter(|_| has_hybrid) {
+    if let Some(model2) = m2.filter(|_| is_seq) {
+        let mid_scale = opts.chain_mid_scale.clamp(0.5, 4.0) as f64;
+        let mut mid_w = ((pw as f64 * mid_scale).round() as u32).max(16);
+        let mut mid_h = ((ph as f64 * mid_scale).round() as u32).max(16);
+        let n2 = model2.native_scale;
+        if check_size(mid_w.saturating_mul(n2), mid_h.saturating_mul(n2)).is_err() {
+            let f = (MAX_SIDE as f64 / (mid_w as f64 * n2 as f64))
+                .min(MAX_SIDE as f64 / (mid_h as f64 * n2 as f64))
+                .min((MAX_PIXELS as f64 / (mid_w as f64 * mid_h as f64 * (n2 * n2) as f64)).sqrt())
+                * 0.96;
+            mid_w = ((mid_w as f64 * f).floor() as u32).max(16);
+            mid_h = ((mid_h as f64 * f).floor() as u32).max(16);
+        }
+        let stage2_in = resize_linear(&pass1_out, mid_w, mid_h, &opts.resize_kernel)?;
+        pass1_out = run_single_neural_pass(engine_dir, gpu, job, &stage2_in, model2, opts, wd, "p1seq", &|p| {
+            progress(45.0 + p * 0.38, "Chain Stage 2 (Detail)")
+        })?;
+    } else if let Some(model2) = m2.filter(|_| has_hybrid) {
         let mut out_b = run_single_neural_pass(engine_dir, gpu, job, &pass1_input, model2, opts, wd, "p1b", &|p| {
             progress(45.0 + p * 0.35, "Hybrid Pass (Model 2)")
         })?;
@@ -712,13 +740,17 @@ fn run_ai_stage(
         pass1_out = blend_linear(&pass1_out, &out_b, opts.model_mix);
     }
 
-    if do_multipass {
+    // Evaluate multi-pass AFTER stage 1 (+ sequential/hybrid) based on remaining ratio to target
+    let remain_ratio = (tw as f32 / pass1_out.width().max(1) as f32).max(th as f32 / pass1_out.height().max(1) as f32);
+    if opts.multi_pass && remain_ratio > 1.15 {
+        let pass2_model = m2.filter(|_| is_seq).unwrap_or(m1);
+        let n2p = pass2_model.native_scale;
         let (ow, oh) = pass1_out.dimensions();
-        // If another n1 pass would exceed limits, downscale pass1_out slightly first so pass 2 succeeds cleanly
-        let pass2_in = if check_size(ow * n1, oh * n1).is_err() {
-            let f = (MAX_SIDE as f64 / (ow as f64 * n1 as f64))
-                .min(MAX_SIDE as f64 / (oh as f64 * n1 as f64))
-                .min((MAX_PIXELS as f64 / (ow as f64 * oh as f64 * (n1 * n1) as f64)).sqrt())
+        // If another pass would exceed limits, downscale pass1_out slightly first so pass 2 succeeds cleanly
+        let pass2_in = if check_size(ow.saturating_mul(n2p), oh.saturating_mul(n2p)).is_err() {
+            let f = (MAX_SIDE as f64 / (ow as f64 * n2p as f64))
+                .min(MAX_SIDE as f64 / (oh as f64 * n2p as f64))
+                .min((MAX_PIXELS as f64 / (ow as f64 * oh as f64 * (n2p * n2p) as f64)).sqrt())
                 * 0.96;
             let sw = ((ow as f64 * f).floor() as u32).max(1);
             let sh = ((oh as f64 * f).floor() as u32).max(1);
@@ -730,8 +762,8 @@ fn run_ai_stage(
         } else {
             pass1_out.clone()
         };
-        if check_size(pass2_in.width() * n1, pass2_in.height() * n1).is_ok() {
-            pass1_out = run_single_neural_pass(engine_dir, gpu, job, &pass2_in, m1, opts, wd, "p2", &|p| {
+        if check_size(pass2_in.width().saturating_mul(n2p), pass2_in.height().saturating_mul(n2p)).is_ok() {
+            pass1_out = run_single_neural_pass(engine_dir, gpu, job, &pass2_in, pass2_model, opts, wd, "p2", &|p| {
                 progress(48.0 + p * 0.38, "Upscaling (Pass 2)")
             })?;
         }
@@ -740,20 +772,21 @@ fn run_ai_stage(
     Ok(pass1_out)
 }
 
+fn resize_to_target(img: &RgbaImage, tw: u32, th: u32, opts: &UpscaleOpts) -> AppResult<RgbaImage> {
+    if opts.mode == "custom" && opts.fit_mode == "cover" && opts.width.is_some() && opts.height.is_some() {
+        resize_cover_linear(img, tw, th, &opts.resize_kernel)
+    } else {
+        resize_linear(img, tw, th, &opts.resize_kernel)
+    }
+}
+
 /// Applies Size + Fit + Strength + Color Preservation + Post FX onto a raw AI buffer.
 pub fn finish_pipeline(raw_ai: &RgbaImage, orig: &RgbaImage, tw: u32, th: u32, opts: &UpscaleOpts) -> AppResult<RgbaImage> {
-    let mut img = if opts.mode == "custom" && opts.fit_mode == "cover" && opts.width.is_some() && opts.height.is_some() {
-        resize_cover_linear(raw_ai, tw, th, &opts.resize_kernel)?
-    } else {
-        resize_linear(raw_ai, tw, th, &opts.resize_kernel)?
-    };
+    let mut img = resize_to_target(raw_ai, tw, th, opts)?;
 
-    let orig_fit = if opts.strength < 0.999 || opts.color_preserve > 0.005 {
-        Some(if opts.mode == "custom" && opts.fit_mode == "cover" && opts.width.is_some() && opts.height.is_some() {
-            resize_cover_linear(orig, tw, th, &opts.resize_kernel)?
-        } else {
-            resize_linear(orig, tw, th, &opts.resize_kernel)?
-        })
+    let need_orig_fit = opts.strength < 0.999 || opts.color_preserve > 0.005 || opts.mask_png_b64.as_deref().is_some_and(|s| !s.is_empty());
+    let orig_fit = if need_orig_fit {
+        Some(resize_to_target(orig, tw, th, opts)?)
     } else {
         None
     };
@@ -768,6 +801,12 @@ pub fn finish_pipeline(raw_ai: &RgbaImage, orig: &RgbaImage, tw: u32, th: u32, o
     }
 
     apply_post_fx(&mut img, &opts.finish_opts());
+
+    if let (Some(ref orig_target), Some(ref mask_b64)) = (&orig_fit, &opts.mask_png_b64) {
+        if !mask_b64.trim().is_empty() {
+            img = apply_brush_mask(orig_target, &img, mask_b64)?;
+        }
+    }
     Ok(img)
 }
 
@@ -780,12 +819,14 @@ pub fn finish_pipeline(raw_ai: &RgbaImage, orig: &RgbaImage, tw: u32, th: u32, o
 pub struct Done {
     pub output: String,
     pub token: String,
+    pub orig_token: Option<String>,
     pub width: u32,
     pub height: u32,
     pub out_size: u64,
     pub ms: u64,
     pub mp_per_sec: f64,
     pub histogram: HistogramData,
+    pub metrics: QualityMetrics,
 }
 
 #[tauri::command]
@@ -810,6 +851,8 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
             opts.model = analysis.recommended_model;
             opts.second_model = analysis.recommended_second_model;
             opts.model_mix = analysis.recommended_model_mix;
+            opts.chain_mode = analysis.recommended_chain_mode;
+            opts.chain_mid_scale = analysis.recommended_chain_mid_scale;
             opts.pre_denoise = analysis.recommended_pre_denoise;
             opts.color_preserve = analysis.recommended_color_preserve;
             opts.sharpen_amount = analysis.recommended_sharpen;
@@ -935,9 +978,8 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
                     out_frames.push((finished, delay));
                 }
 
-                let factor = tw as f32 / orig_w as f32;
-                let scale_label = if opts.mode != "custom" && (factor - factor.round()).abs() < 0.02 {
-                    format!("{}x", factor.round())
+                let scale_label = if opts.mode != "custom" {
+                    format!("{}x", opts.mode)
                 } else {
                     format!("{tw}x{th}")
                 };
@@ -955,18 +997,24 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
                 let ms = t0.elapsed().as_millis().max(1) as u64;
                 let mp_per_sec = ((tw as f64 * th as f64 * total as f64) / 1_000_000.0) / (ms as f64 / 1000.0);
                 let histogram = compute_histogram(&last_img);
+                let orig_ref = resize_to_target(&first_t, tw, th, &opts)?;
+                let metrics = compute_quality_metrics(&orig_ref, &last_img);
+                let orig_first_path = job_wd.join("gif-orig.png");
+                save_fast_png(&first_t, &orig_first_path)?;
                 outputs().guard().insert(out_path.clone());
                 emit_progress(&app_handle, &job.id, 100.0, "Done");
 
                 let done = Done {
                     output: out_path.to_string_lossy().to_string(),
                     token: register_path(&out_path),
+                    orig_token: Some(register_path(&orig_first_path)),
                     width: tw,
                     height: th,
                     out_size,
                     ms,
                     mp_per_sec,
                     histogram,
+                    metrics,
                 };
                 let hist = HistoryRow {
                     id: new_id(),
@@ -1027,9 +1075,8 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
             emit_progress(&app_handle, &job.id, 88.0, "Finishing (Linear Light)");
             let final_img = finish_pipeline(&raw_ai, &orig_rgba, tw, th, &opts)?;
 
-            let factor = tw as f32 / orig_w as f32;
-            let scale_label = if opts.mode != "custom" && (factor - factor.round()).abs() < 0.02 {
-                format!("{}x", factor.round())
+            let scale_label = if opts.mode != "custom" {
+                format!("{}x", opts.mode)
             } else {
                 format!("{tw}x{th}")
             };
@@ -1054,6 +1101,7 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
                     opts.webp_lossless,
                     &opts.png_compression,
                     opts.png_16bit,
+                    opts.max_file_size_kb,
                     if opts.preserve_metadata { Some(src.as_path()) } else { None },
                 )?;
             }
@@ -1078,6 +1126,8 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
             let ms = t0.elapsed().as_millis().max(1) as u64;
             let mp_per_sec = ((tw as f64 * th as f64) / 1_000_000.0) / (ms as f64 / 1000.0);
             let histogram = compute_histogram(&final_img);
+            let orig_ref = resize_to_target(&orig_rgba, tw, th, &opts)?;
+            let metrics = compute_quality_metrics(&orig_ref, &final_img);
 
             // Register a quick-view PNG if output format is AVIF/TIFF/ICO/BMP
             let view_path = if matches!(ext, "tiff" | "bmp" | "ico") {
@@ -1094,12 +1144,14 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
             let done = Done {
                 output: out_path.to_string_lossy().to_string(),
                 token: register_path(&view_path),
+                orig_token: Some(register_path(&orig_cache_path)),
                 width: tw,
                 height: th,
                 out_size,
                 ms,
                 mp_per_sec,
                 histogram,
+                metrics,
             };
 
             let cache = CachedResult {
@@ -1160,6 +1212,7 @@ pub struct RefinishResult {
     pub height: u32,
     pub ms: u64,
     pub histogram: HistogramData,
+    pub metrics: QualityMetrics,
 }
 
 #[tauri::command]
@@ -1183,6 +1236,8 @@ pub async fn upscale_refinish(key: String, opts: UpscaleOpts) -> AppResult<Refin
         let orig = image::open(&orig_path)?.to_rgba8();
         let finished = finish_pipeline(&raw_ai, &orig, tw, th, &opts)?;
         let histogram = compute_histogram(&finished);
+        let orig_ref = resize_to_target(&orig, tw, th, &opts)?;
+        let metrics = compute_quality_metrics(&orig_ref, &finished);
         let preview_path = wd.join(format!("refinish-{}.png", new_id()));
         save_fast_png(&finished, &preview_path)?;
         Ok(RefinishResult {
@@ -1191,6 +1246,7 @@ pub async fn upscale_refinish(key: String, opts: UpscaleOpts) -> AppResult<Refin
             height: th,
             ms: t0.elapsed().as_millis() as u64,
             histogram,
+            metrics,
         })
     })
     .await
@@ -1221,26 +1277,43 @@ pub async fn upscale_resave(state: State<'_, AppState>, key: String, opts: Upsca
         let orig = image::open(&orig_path)?.to_rgba8();
         let finished = finish_pipeline(&raw_ai, &orig, tw, th, &opts_for_block)?;
         let histogram = compute_histogram(&finished);
+        let orig_ref = resize_to_target(&orig, tw, th, &opts_for_block)?;
+        let metrics = compute_quality_metrics(&orig_ref, &finished);
         let ext = match opts_for_block.format.as_str() {
             "jpg" | "jpeg" => "jpg",
             "webp" => "webp",
             "avif" => "avif",
             "tiff" => "tiff",
             "bmp" => "bmp",
+            "gif" => "gif",
             "ico" => "ico",
             _ => "png",
         };
         let target = out_path.with_extension(ext);
-        save_encoded(
-            &finished,
-            &target,
-            ext,
-            opts_for_block.quality,
-            opts_for_block.webp_lossless,
-            &opts_for_block.png_compression,
-            opts_for_block.png_16bit,
-            if opts_for_block.preserve_metadata { Some(src_path.as_path()) } else { None },
-        )?;
+        let tmp_out = wd.join(format!("resave-tmp-{}.{ext}", new_id()));
+        if ext == "gif" {
+            crate::gif_upscale::encode_gif_frames(
+                vec![(finished.clone(), image::Delay::from_numer_denom_ms(100, 1))],
+                &tmp_out,
+                10,
+            )?;
+        } else {
+            save_encoded(
+                &finished,
+                &tmp_out,
+                ext,
+                opts_for_block.quality,
+                opts_for_block.webp_lossless,
+                &opts_for_block.png_compression,
+                opts_for_block.png_16bit,
+                opts_for_block.max_file_size_kb,
+                if opts_for_block.preserve_metadata { Some(src_path.as_path()) } else { None },
+            )?;
+        }
+        if std::fs::rename(&tmp_out, &target).is_err() {
+            std::fs::copy(&tmp_out, &target)?;
+            let _ = std::fs::remove_file(&tmp_out);
+        }
         let out_size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
         let ms = t0.elapsed().as_millis().max(1) as u64;
         let mp_per_sec = ((tw as f64 * th as f64) / 1_000_000.0) / (ms as f64 / 1000.0);
@@ -1255,12 +1328,14 @@ pub async fn upscale_resave(state: State<'_, AppState>, key: String, opts: Upsca
         Ok::<Done, AppError>(Done {
             output: target.to_string_lossy().to_string(),
             token: register_path(&view_path),
+            orig_token: Some(register_path(&orig_path)),
             width: tw,
             height: th,
             out_size,
             ms,
             mp_per_sec,
             histogram,
+            metrics,
         })
     })
     .await
@@ -1277,10 +1352,15 @@ pub async fn upscale_resave(state: State<'_, AppState>, key: String, opts: Upsca
 
 #[tauri::command]
 pub async fn upscale_diff(key: String, before_path: String, after_path: String) -> AppResult<RefinishResult> {
-    let wd_opt = cache_map().guard().1.get(&key).map(|e| e.work_dir.clone());
+    let (wd_opt, orig_opt) = {
+        let g = cache_map().guard();
+        let entry = g.1.get(&key);
+        (entry.map(|e| e.work_dir.clone()), entry.map(|e| e.orig_path.clone()).filter(|p| p.is_file()))
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let t0 = Instant::now();
-        let before = open_upright(Path::new(&before_path))?.to_rgba8();
+        let before_src = orig_opt.unwrap_or_else(|| PathBuf::from(&before_path));
+        let before = open_upright(&before_src)?.to_rgba8();
         let after = open_upright(Path::new(&after_path))?.to_rgba8();
         let heatmap = diff_heatmap(&before, &after);
         let histogram = compute_histogram(&heatmap);
@@ -1294,7 +1374,52 @@ pub async fn upscale_diff(key: String, before_path: String, after_path: String) 
             height: heatmap.height(),
             ms: t0.elapsed().as_millis() as u64,
             histogram,
+            metrics: QualityMetrics::default(),
         })
+    })
+    .await
+    .map_err(|e| AppError::Msg(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn upscale_export_compare(
+    app: AppHandle,
+    key: Option<String>,
+    before_path: String,
+    after_path: String,
+    style: String,
+    copy_to_clipboard: bool,
+    out_path: Option<String>,
+) -> AppResult<String> {
+    let orig_opt = key
+        .as_deref()
+        .and_then(|k| cache_map().guard().1.get(k).map(|e| e.orig_path.clone()))
+        .filter(|p| p.is_file());
+    let _wd = app.state::<AppState>().paths.work_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let before_src = orig_opt.unwrap_or_else(|| PathBuf::from(&before_path));
+        let before = open_upright(&before_src)?.to_rgba8();
+        let after = open_upright(Path::new(&after_path))?.to_rgba8();
+        let sheet = render_comparison_sheet(&before, &after, &style)?;
+        if copy_to_clipboard {
+            let mut cb = arboard::Clipboard::new().map_err(|e| AppError::Msg(format!("Clipboard unavailable: {e}")))?;
+            cb.set_image(arboard::ImageData {
+                width: sheet.width() as usize,
+                height: sheet.height() as usize,
+                bytes: std::borrow::Cow::Owned(sheet.clone().into_raw()),
+            })
+            .map_err(|e| AppError::Msg(format!("Couldn't copy comparison sheet: {e}")))?;
+        }
+        if let Some(p) = out_path.filter(|s| !s.trim().is_empty()) {
+            let target = PathBuf::from(p);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            save_fast_png(&sheet, &target)?;
+            Ok(target.to_string_lossy().to_string())
+        } else {
+            Ok("clipboard".to_string())
+        }
     })
     .await
     .map_err(|e| AppError::Msg(e.to_string()))?
@@ -1361,7 +1486,7 @@ pub async fn upscale_preview(
     let job = Job::begin(id)?;
     let dir = engine_dir(&app).ok_or_else(|| AppError::Msg("The AI engine is missing.".into()))?;
     let mut resolved = Vec::new();
-    let chosen_gpu = {
+    let (chosen_gpu, m2_single) = {
         let conn = state.db.guard();
         for m in &models {
             let (mdir, scale) = resolve_model(&app, &dir, &conn, m)?;
@@ -1371,10 +1496,26 @@ pub async fn upscale_preview(
                 native_scale: scale,
             });
         }
-        crate::db::get_setting_raw(&conn, "engine.gpu")
+        let m2_single = if models.len() == 1 {
+            match opts.second_model.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != models[0]) {
+                Some(id2) => {
+                    let (d2, s2) = resolve_model(&app, &dir, &conn, id2)?;
+                    Some(ResolvedModel {
+                        id: id2.to_string(),
+                        dir: d2,
+                        native_scale: s2,
+                    })
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        let cg = crate::db::get_setting_raw(&conn, "engine.gpu")
             .ok()
             .flatten()
-            .and_then(|v| serde_json::from_str::<i32>(&v).ok())
+            .and_then(|v| serde_json::from_str::<i32>(&v).ok());
+        (cg, m2_single)
     };
     let work_base = state.paths.work_dir.clone();
 
@@ -1385,7 +1526,8 @@ pub async fn upscale_preview(
         let wd = work_base.join(format!("preview-{}", new_id()));
         let res = (|| {
             std::fs::create_dir_all(&wd)?;
-            let img = open_upright(Path::new(&path))?.to_rgba8();
+            let mut img = open_upright(Path::new(&path))?.to_rgba8();
+            img = apply_crop_and_transform(img, opts.crop.as_ref(), opts.rotate_deg, opts.flip_h, opts.flip_v);
             let (w, h) = img.dimensions();
             let side = size.clamp(64, 512).min(w).min(h);
             let x = ((cx.clamp(0.0, 1.0) * w as f32) as i64 - side as i64 / 2).clamp(0, (w - side) as i64) as u32;
@@ -1403,9 +1545,38 @@ pub async fn upscale_preview(
             let mut items = Vec::new();
             for (i, m) in resolved.iter().enumerate() {
                 let t0 = Instant::now();
-                let raw_out = run_single_neural_pass(&dir, gpu, &job, &crop, m, &opts, &wd, &format!("pv-{i}"), &|p| {
-                    emit_progress(&app, &job.id, (i as f32 + p / 100.0) / n * 100.0, "Previewing")
-                })?;
+                let raw_out = if let Some(ref m2) = m2_single {
+                    if opts.chain_mode == "sequential" {
+                        let p1 = run_single_neural_pass(&dir, gpu, &job, &crop, m, &opts, &wd, &format!("pv-{i}-s1"), &|p| {
+                            emit_progress(&app, &job.id, p * 0.45, "Chain Stage 1 Preview")
+                        })?;
+                        let mid = opts.chain_mid_scale.clamp(0.5, 4.0) as f64;
+                        let mw = ((side as f64 * mid).round() as u32).max(16);
+                        let st2 = resize_linear(&p1, mw, mw, &opts.resize_kernel)?;
+                        run_single_neural_pass(&dir, gpu, &job, &st2, m2, &opts, &wd, &format!("pv-{i}-s2"), &|p| {
+                            emit_progress(&app, &job.id, 45.0 + p * 0.50, "Chain Stage 2 Preview")
+                        })?
+                    } else if opts.model_mix > 0.01 && opts.model_mix < 0.99 {
+                        let p1 = run_single_neural_pass(&dir, gpu, &job, &crop, m, &opts, &wd, &format!("pv-{i}-a"), &|p| {
+                            emit_progress(&app, &job.id, p * 0.45, "Hybrid Preview 1")
+                        })?;
+                        let mut p2 = run_single_neural_pass(&dir, gpu, &job, &crop, m2, &opts, &wd, &format!("pv-{i}-b"), &|p| {
+                            emit_progress(&app, &job.id, 45.0 + p * 0.50, "Hybrid Preview 2")
+                        })?;
+                        if p2.dimensions() != p1.dimensions() {
+                            p2 = resize_linear(&p2, p1.width(), p1.height(), &opts.resize_kernel)?;
+                        }
+                        blend_linear(&p1, &p2, opts.model_mix)
+                    } else {
+                        run_single_neural_pass(&dir, gpu, &job, &crop, m, &opts, &wd, &format!("pv-{i}"), &|p| {
+                            emit_progress(&app, &job.id, (i as f32 + p / 100.0) / n * 100.0, "Previewing")
+                        })?
+                    }
+                } else {
+                    run_single_neural_pass(&dir, gpu, &job, &crop, m, &opts, &wd, &format!("pv-{i}"), &|p| {
+                        emit_progress(&app, &job.id, (i as f32 + p / 100.0) / n * 100.0, "Previewing")
+                    })?
+                };
                 let mut finished = resize_linear(&raw_out, target_side, target_side, &opts.resize_kernel)?;
                 if opts.strength < 0.999 {
                     finished = blend_linear(&before_img, &finished, opts.strength);
@@ -1750,9 +1921,31 @@ mod tests {
             ("ico", false, false),
         ] {
             let p = wd.join(format!("export-{wl}-{b16}.{fmt}"));
-            save_encoded(&out_nomos, &p, fmt, 90, wl, "fast", b16, None).unwrap();
+            save_encoded(&out_nomos, &p, fmt, 90, wl, "fast", b16, None, None).unwrap();
             assert!(p.is_file() && std::fs::metadata(&p).unwrap().len() > 100, "missing/empty {fmt}");
         }
+
+        // 6b. Sequential Chain (uniscale_restore -> 4xNomos8kSC) + Quality Metrics + Comparison Sheet
+        let m_uni = ResolvedModel { id: "uniscale_restore".into(), dir: mdir.clone(), native_scale: 4 };
+        let mut seq_opts = UpscaleOpts::default();
+        seq_opts.model = "uniscale_restore".into();
+        seq_opts.second_model = Some("4xNomos8kSC".into());
+        seq_opts.chain_mode = "sequential".into();
+        seq_opts.chain_mid_scale = 1.0;
+        let out_seq = run_ai_stage(&ed, 0, &job, &opaque, 512, 384, &m_uni, Some(&m_nomos), &seq_opts, &wd, &|_, _| {}).unwrap();
+        assert_eq!(out_seq.dimensions(), (512, 384));
+        let orig_ref = resize_linear(&opaque, 512, 384, "lanczos3").unwrap();
+        let qm = compute_quality_metrics(&orig_ref, &out_seq);
+        assert!(qm.fidelity_pct >= 60);
+        let sheet = render_comparison_sheet(&opaque, &out_seq, "sbs").unwrap();
+        assert_eq!(sheet.dimensions(), (512 * 2 + 40 + 12, 384 + 40));
+
+        // 6c. Sequential Chain 2x mid-step at 8x target with multi_pass=true (already 8x after 2 stages -> 1024x768)
+        seq_opts.chain_mid_scale = 2.0;
+        seq_opts.mode = "8".into();
+        seq_opts.multi_pass = true;
+        let out_seq_8x = run_ai_stage(&ed, 0, &job, &opaque, 1024, 768, &m_uni, Some(&m_nomos), &seq_opts, &wd, &|_, _| {}).unwrap();
+        assert_eq!(out_seq_8x.dimensions(), (1024, 768));
 
         // 7. Cropped + rotated AI upscale + histogram
         let cropped = apply_crop_and_transform(

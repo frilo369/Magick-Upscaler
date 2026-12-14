@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { openPath } from "@tauri-apps/plugin-opener";
 import type {
   BenchmarkItem,
@@ -87,6 +87,18 @@ export async function pickSingleFile(title: string, extensions: string[]): Promi
   return typeof res === "string" ? res : null;
 }
 
+export async function pickSavePng(defaultPath: string): Promise<string | null> {
+  if (window.__MAGICK_MOCK__) {
+    return `C:\\mock-out\\${defaultPath}`;
+  }
+  const res = await save({
+    title: "Save Before/After Comparison Sheet",
+    defaultPath,
+    filters: [{ name: "PNG Image", extensions: ["png"] }],
+  });
+  return res ?? null;
+}
+
 export const api = {
   takeLaunchPaths: () => call<string[]>("take_launch_paths"),
   upscaleAnalyze: (path: string) => call<ImageAnalysis>("upscale_analyze", { path }),
@@ -101,6 +113,15 @@ export const api = {
   upscaleRefinish: (key: string, opts: UpscaleOpts) => call<RefinishResult>("upscale_refinish", { key, opts }),
   upscaleResave: (key: string, opts: UpscaleOpts) => call<UpscaleDone>("upscale_resave", { key, opts }),
   upscaleDiff: (key: string, beforePath: string, afterPath: string) => call<RefinishResult>("upscale_diff", { key, beforePath, afterPath }),
+  upscaleExportCompare: (
+    key: string | null,
+    beforePath: string,
+    afterPath: string,
+    style: "split" | "sbs",
+    copyToClipboard: boolean,
+    outPath?: string | null,
+  ) => call<string>("upscale_export_compare", { key, beforePath, afterPath, style, copyToClipboard, outPath: outPath ?? null }),
+  shortcutConfigure: (enabled: boolean) => call<boolean>("shortcut_configure", { enabled }),
   upscaleCancel: (id: string) => call<void>("upscale_cancel", { id }),
   upscaleDiscard: (path: string) => call<void>("upscale_discard", { path }),
   upscalePreview: (id: string, path: string, cx: number, cy: number, size: number, models: string[], opts: UpscaleOpts) =>
