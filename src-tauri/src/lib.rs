@@ -1,24 +1,56 @@
+mod analyze;
 mod db;
 mod engine;
 mod error;
 mod finish;
+mod gif_upscale;
 mod models;
 mod protocol;
+mod shell_ext;
 mod state;
 mod upscale;
 mod watch;
 
-use state::{AppPaths, AppState};
-use tauri::Manager;
+use state::{AppPaths, AppState, LockExt};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::{Emitter, Manager, State};
+
+struct PendingPaths(Mutex<Vec<String>>);
+
+fn extract_arg_paths<I: Iterator<Item = String>>(args: I) -> Vec<String> {
+    args.filter(|a| !a.starts_with('-'))
+        .filter(|a| {
+            let p = PathBuf::from(a);
+            p.is_file() || p.is_dir()
+        })
+        .collect()
+}
+
+#[tauri::command]
+async fn take_launch_paths(state: State<'_, PendingPaths>) -> crate::error::AppResult<Vec<String>> {
+    let mut g = state.0.guard();
+    Ok(std::mem::take(&mut *g))
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let initial_paths = extract_arg_paths(std::env::args().skip(1));
+
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .manage(PendingPaths(Mutex::new(initial_paths)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            let paths = extract_arg_paths(args.into_iter().skip(1));
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();
+            }
+            if !paths.is_empty() {
+                if let Some(pending) = app.try_state::<PendingPaths>() {
+                    pending.0.guard().extend(paths.clone());
+                }
+                let _ = app.emit("magick://open-paths", paths);
             }
         }))
         .plugin(tauri_plugin_dialog::init())
@@ -59,6 +91,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            take_launch_paths,
+            analyze::upscale_analyze,
+            shell_ext::shell_menu_status,
+            shell_ext::shell_menu_set,
             upscale::upscale_info,
             upscale::system_gpu_stats,
             upscale::upscale_open,

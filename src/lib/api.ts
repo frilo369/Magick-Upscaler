@@ -6,6 +6,7 @@ import type {
   EngineInfo,
   GpuInfo,
   HistoryRow,
+  ImageAnalysis,
   ModelInfo,
   PickedImage,
   PresetRow,
@@ -87,6 +88,10 @@ export async function pickSingleFile(title: string, extensions: string[]): Promi
 }
 
 export const api = {
+  takeLaunchPaths: () => call<string[]>("take_launch_paths"),
+  upscaleAnalyze: (path: string) => call<ImageAnalysis>("upscale_analyze", { path }),
+  shellMenuStatus: () => call<boolean>("shell_menu_status"),
+  shellMenuSet: (enabled: boolean) => call<boolean>("shell_menu_set", { enabled }),
   upscaleInfo: () => call<EngineInfo>("upscale_info"),
   gpuStats: () => call<GpuInfo[]>("system_gpu_stats"),
   upscaleOpen: (paths: string[]) => call<PickedImage[]>("upscale_open", { paths }),

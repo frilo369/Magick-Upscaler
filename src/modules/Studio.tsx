@@ -8,12 +8,14 @@ import {
   ExternalLink,
   FolderOpen,
   ImagePlus,
+  Layers,
   Loader2,
   Pause,
   Play,
   RefreshCw,
   Repeat,
   RotateCcw,
+  Sliders,
   Sparkles,
   Square,
   Trash2,
@@ -25,7 +27,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CompareStage, type StageMode } from "../components/CompareStage";
 import { Inspector } from "../components/Inspector";
 import { api, imgUrl, pickFolders, pickPictures } from "../lib/api";
-import { DEFAULT_OPTS, type EngineInfo, type PresetRow, type UpscalePreview } from "../lib/types";
+import { DEFAULT_OPTS, type EngineInfo, type PresetRow, type UpscaleOpts, type UpscalePreview } from "../lib/types";
 import { computeTargetSize, cx, formatBytes, formatDuration, uid } from "../lib/util";
 import {
   addPaths,
@@ -83,7 +85,19 @@ function SortableQueueItem({
       >
         <img className="q-thumb" src={imgUrl(job.result?.liveToken ?? job.result?.token ?? job.token)} alt="" loading="lazy" />
         <div className="grow" style={{ minWidth: 0 }}>
-          <span className="q-name ellipsis">{job.name}</span>
+          <div className="row" style={{ gap: 4 }}>
+            <span className="q-name ellipsis grow">{job.name}</span>
+            {job.frameCount > 1 && (
+              <span className="badge accent" style={{ height: 15, padding: "0 4px", fontSize: 9.5 }}>
+                {job.frameCount}f
+              </span>
+            )}
+            {job.overrideOpts && (
+              <span className="badge" style={{ height: 15, padding: "0 4px", fontSize: 9.5, color: "var(--warning)" }}>
+                Custom
+              </span>
+            )}
+          </div>
           <span className="q-meta">
             {job.status === "done" && job.result ? (
               <>
@@ -127,19 +141,49 @@ export function Studio({
   presets: PresetRow[];
   onReloadPresets: () => Promise<void>;
 }) {
-  const { jobs, selected, busy, paused, stopping, avgJobMs, previewPct, previewStage } = useQueue();
-  const [opts, setOpts] = useOpts();
+  const { jobs, selected, copiedOpts, busy, paused, stopping, avgJobMs, previewPct, previewStage } = useQueue();
+  const [globalOpts, setGlobalOpts] = useOpts();
   const [filter, setFilter] = useState<"all" | "pending" | "done">("all");
   const [stageMode, setStageMode] = useState<StageMode>("split");
   const [roi, setRoi] = useState({ cx: 0.5, cy: 0.5 });
   const [roiSize, setRoiSize] = useState(256);
+  const [arenaModels, setArenaModels] = useState<string[]>(ARENA_DEFAULT);
   const [previewData, setPreviewData] = useState<UpscalePreview | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [liveBusy, setLiveBusy] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const job = jobs.find((j) => j.key === selected) ?? null;
   const models = engine?.models ?? [];
+
+  const activeOpts: UpscaleOpts = job?.overrideOpts ?? globalOpts;
+  const setActiveOpts = (patch: Partial<UpscaleOpts>) => {
+    if (job?.overrideOpts) {
+      patchJob(job.key, { overrideOpts: { ...job.overrideOpts, ...patch } });
+    } else {
+      setGlobalOpts(patch);
+    }
+  };
+
+  // Auto-analyze selected image if not yet analyzed
+  useEffect(() => {
+    if (!job || job.analysis) return;
+    let alive = true;
+    setAnalyzing(true);
+    api
+      .upscaleAnalyze(job.path)
+      .then((res) => {
+        if (alive) patchJob(job.key, { analysis: res });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setAnalyzing(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [job?.key]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -162,33 +206,36 @@ export function Studio({
       } else if (e.ctrlKey && e.key === "Enter") {
         if (jobs.some((j) => j.status !== "done") && !busy) {
           e.preventDefault();
-          runBatch(opts);
+          runBatch(globalOpts);
         }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [job?.result?.output, jobs.length, busy, opts]);
+  }, [job?.result?.output, jobs.length, busy, globalOpts]);
 
-  // Debounced live finishing preview when adjusting Finish sliders on an already-upscaled result
+  // Debounced live finishing preview
   const finishSig = JSON.stringify({
-    mode: opts.mode,
-    width: opts.width,
-    height: opts.height,
-    fitMode: opts.fitMode,
-    strength: opts.strength,
-    colorPreserve: opts.colorPreserve,
-    sharpenAmount: opts.sharpenAmount,
-    sharpenRadius: opts.sharpenRadius,
-    sharpenThreshold: opts.sharpenThreshold,
-    clarity: opts.clarity,
-    postDenoise: opts.postDenoise,
-    grain: opts.grain,
-    exposure: opts.exposure,
-    contrast: opts.contrast,
-    vibrance: opts.vibrance,
-    warmth: opts.warmth,
-    resizeKernel: opts.resizeKernel,
+    mode: activeOpts.mode,
+    width: activeOpts.width,
+    height: activeOpts.height,
+    fitMode: activeOpts.fitMode,
+    strength: activeOpts.strength,
+    colorPreserve: activeOpts.colorPreserve,
+    sharpenAmount: activeOpts.sharpenAmount,
+    sharpenRadius: activeOpts.sharpenRadius,
+    sharpenThreshold: activeOpts.sharpenThreshold,
+    clarity: activeOpts.clarity,
+    postDenoise: activeOpts.postDenoise,
+    defringe: activeOpts.defringe,
+    grain: activeOpts.grain,
+    exposure: activeOpts.exposure,
+    contrast: activeOpts.contrast,
+    shadows: activeOpts.shadows,
+    highlights: activeOpts.highlights,
+    vibrance: activeOpts.vibrance,
+    warmth: activeOpts.warmth,
+    resizeKernel: activeOpts.resizeKernel,
   });
   const lastFinishRef = useRef<{ key: string; sig: string } | null>(null);
   useEffect(() => {
@@ -203,12 +250,18 @@ export function Studio({
     const timer = setTimeout(() => {
       setLiveBusy(true);
       api
-        .upscaleRefinish(job.key, opts)
+        .upscaleRefinish(job.key, activeOpts)
         .then((res) => {
           const cur = useQueue.getState().jobs.find((x) => x.key === job.key);
           if (cur?.result) {
             patchJob(job.key, {
-              result: { ...cur.result, liveToken: res.token, width: res.width, height: res.height },
+              result: {
+                ...cur.result,
+                liveToken: res.token,
+                liveHistogram: res.histogram ?? null,
+                width: res.width,
+                height: res.height,
+              },
             });
           }
         })
@@ -229,13 +282,23 @@ export function Studio({
     if (!job) return;
     setPreviewBusy(true);
     useQueue.setState({ previewPct: 0, previewStage: "Preparing preview" });
+    const installedArena = arenaModels.filter((id) => models.some((m) => m.id === id));
     const list =
       kind === "preview"
-        ? [opts.model]
-        : ARENA_DEFAULT.filter((id) => models.some((m) => m.id === id)).slice(0, 5);
-    const chosen = list.length ? list : models.slice(0, 4).map((m) => m.id);
+        ? [activeOpts.model]
+        : installedArena.length >= 2
+          ? installedArena.slice(0, 5)
+          : models.slice(0, 4).map((m) => m.id);
     try {
-      const data = await api.upscalePreview(`pv-${uid()}`, job.path, roi.cx, roi.cy, kind === "arena" ? Math.min(roiSize, 256) : roiSize, chosen, opts);
+      const data = await api.upscalePreview(
+        `pv-${uid()}`,
+        job.path,
+        roi.cx,
+        roi.cy,
+        kind === "arena" ? Math.min(roiSize, 256) : roiSize,
+        list,
+        activeOpts,
+      );
       if (useQueue.getState().selected === job.key) {
         setPreviewData(data);
       }
@@ -260,14 +323,31 @@ export function Studio({
     if (!job?.result) return;
     try {
       setLiveBusy(true);
-      const updated = await api.upscaleResave(job.key, { ...opts, name: job.name.replace(/\.[^.]+$/, "") });
-      patchJob(job.key, { result: { ...updated, liveToken: null, diffToken: null } });
+      const updated = await api.upscaleResave(job.key, { ...activeOpts, name: job.name.replace(/\.[^.]+$/, "") });
+      patchJob(job.key, { result: { ...updated, liveToken: null, diffToken: null, liveHistogram: null } });
       toast("Saved updated finishing to disk", "success", 2200);
     } catch (e) {
       toastError(e);
     } finally {
       setLiveBusy(false);
     }
+  };
+
+  const applyMagickAuto = () => {
+    if (!job?.analysis) return;
+    const a = job.analysis;
+    setActiveOpts({
+      model: a.recommendedModel,
+      secondModel: a.recommendedSecondModel,
+      modelMix: a.recommendedModelMix,
+      preDenoise: a.recommendedPreDenoise,
+      colorPreserve: a.recommendedColorPreserve,
+      sharpenAmount: a.recommendedSharpen,
+      clarity: a.recommendedClarity,
+      grain: a.recommendedGrain,
+      resizeKernel: a.recommendedKernel,
+    });
+    toast(`Applied Magick Auto (${models.find((m) => m.id === a.recommendedModel)?.name ?? a.recommendedModel})`, "success", 2200);
   };
 
   const visibleJobs = useMemo(() => {
@@ -287,9 +367,10 @@ export function Studio({
     return `~${formatDuration(remMs)} left`;
   }, [busy, avgJobMs, pendingCount]);
 
-  const jobMenu = (e: React.MouseEvent, j: QueueJob) =>
+  const jobMenu = (e: React.MouseEvent, j: QueueJob) => {
+    const jOpts = j.overrideOpts ?? globalOpts;
     contextMenu(e, [
-      { label: "Upscale only this", icon: <Play />, disabled: busy, onClick: () => runBatch(opts, j.key) },
+      { label: "Upscale only this", icon: <Play />, disabled: busy, onClick: () => runBatch(globalOpts, j.key) },
       { label: "Open result", icon: <ExternalLink />, disabled: !j.result, onClick: () => j.result && api.openTarget(j.result.output).catch(toastError) },
       { label: "Show in Explorer", icon: <FolderOpen />, disabled: !j.result, onClick: () => j.result && api.revealPath(j.result.output).catch(toastError) },
       {
@@ -298,13 +379,43 @@ export function Studio({
         disabled: !j.result,
         onClick: () => j.result && api.clipboardCopy(j.result.output).then(() => toast("Copied to clipboard", "success")).catch(toastError),
       },
+      { separator: true },
+      {
+        label: "Copy settings from this item",
+        icon: <Sliders />,
+        onClick: () => {
+          useQueue.setState({ copiedOpts: { ...jOpts } });
+          toast("Copied settings", "info", 1800);
+        },
+      },
+      {
+        label: "Paste settings as custom override",
+        icon: <Sliders />,
+        disabled: !copiedOpts,
+        onClick: () => copiedOpts && patchJob(j.key, { overrideOpts: { ...copiedOpts } }),
+      },
+      {
+        label: "Apply these settings to all global",
+        icon: <Layers />,
+        onClick: () => {
+          setGlobalOpts({ ...jOpts });
+          useQueue.setState((s) => ({ jobs: s.jobs.map((x) => ({ ...x, overrideOpts: null })) }));
+          toast("Applied settings to entire queue", "success", 2000);
+        },
+      },
+      {
+        label: "Reset to global settings",
+        icon: <RotateCcw />,
+        disabled: !j.overrideOpts,
+        onClick: () => patchJob(j.key, { overrideOpts: null }),
+      },
+      { separator: true },
       {
         label: "Upscale result again",
         icon: <Repeat />,
         disabled: !j.result,
         onClick: () => j.result && addPaths([j.result.output]),
       },
-      { separator: true },
       {
         label: j.older?.length ? "Reverse to previous result" : "Reverse (Recycle Bin)",
         icon: <Undo2 />,
@@ -314,6 +425,7 @@ export function Studio({
       },
       { label: "Remove from queue", icon: <Trash2 />, onClick: () => removeJob(j.key) },
     ]);
+  };
 
   if (jobs.length === 0) {
     return (
@@ -324,8 +436,8 @@ export function Studio({
           </div>
           <h2>Magick Upscaler Studio</h2>
           <p>
-            Drop photos, wallpapers, game screenshots, anime, or compressed web images here. Powered by 13 local neural
-            models + linear-light finishing — 100% offline on your GPU.
+            Drop photos, wallpapers, game screenshots, anime, animated GIFs, or compressed web images here. Powered by
+            13 local neural models + Magick Auto analysis + linear-light finishing — 100% offline.
           </p>
           <div className="row wrap" style={{ justifyContent: "center", gap: 10 }}>
             <button className="btn primary lg" onClick={() => pickPictures().then(addPaths)}>
@@ -350,7 +462,7 @@ export function Studio({
                     className="chip"
                     onClick={() => {
                       try {
-                        setOpts({ ...DEFAULT_OPTS, ...JSON.parse(p.optsJson) });
+                        setGlobalOpts({ ...DEFAULT_OPTS, ...JSON.parse(p.optsJson) });
                         toast(`Armed recipe: ${p.name}`, "info", 1800);
                       } catch {}
                     }}
@@ -368,25 +480,16 @@ export function Studio({
 
   return (
     <div className="studio-grid">
-      {/* Left Queue Pane */}
       <aside className="queue-pane panel">
         <div className="queue-head">
           <div className="row">
             <b className="grow" style={{ fontSize: 13 }}>
               Queue ({jobs.length})
             </b>
-            <button
-              className="icon-btn sm"
-              title="Add pictures (Ctrl+O)"
-              onClick={() => pickPictures().then(addPaths)}
-            >
+            <button className="icon-btn sm" title="Add pictures (Ctrl+O)" onClick={() => pickPictures().then(addPaths)}>
               <ImagePlus />
             </button>
-            <button
-              className="icon-btn sm"
-              title="Add folder (Ctrl+Shift+O)"
-              onClick={() => pickFolders().then(addPaths)}
-            >
+            <button className="icon-btn sm" title="Add folder (Ctrl+Shift+O)" onClick={() => pickFolders().then(addPaths)}>
               <FolderOpen />
             </button>
             <button className="icon-btn sm" title="Paste clipboard (Ctrl+V)" onClick={pasteFromClipboard}>
@@ -411,7 +514,7 @@ export function Studio({
                 className="link-btn"
                 onClick={() => {
                   jobs.filter((j) => j.status === "error").forEach((j) => patchJob(j.key, { status: "idle", error: undefined }));
-                  runBatch(opts);
+                  runBatch(globalOpts);
                 }}
               >
                 <RefreshCw size={10} /> Retry ({failedCount})
@@ -456,7 +559,7 @@ export function Studio({
                   key={j.key}
                   job={j}
                   active={j.key === selected}
-                  targetSize={computeTargetSize(j.width, j.height, opts)}
+                  targetSize={computeTargetSize(j.width, j.height, j.overrideOpts ?? globalOpts)}
                   onSelect={() => useQueue.setState({ selected: j.key })}
                   onContextMenu={(e) => jobMenu(e, j)}
                 />
@@ -465,14 +568,10 @@ export function Studio({
           </DndContext>
         </div>
 
-        {/* Batch action buttons */}
         <div className="col" style={{ gap: 6, paddingTop: 6, borderTop: "1px solid var(--border)" }}>
           {busy ? (
             <div className="row" style={{ gap: 6 }}>
-              <button
-                className="btn grow"
-                onClick={() => useQueue.setState((s) => ({ paused: !s.paused }))}
-              >
+              <button className="btn grow" onClick={() => useQueue.setState((s) => ({ paused: !s.paused }))}>
                 {paused ? <Play /> : <Pause />}
                 {paused ? "Resume" : "Pause"}
               </button>
@@ -482,11 +581,7 @@ export function Studio({
               </button>
             </div>
           ) : (
-            <button
-              className="btn primary block"
-              disabled={!pendingCount}
-              onClick={() => runBatch(opts)}
-            >
+            <button className="btn primary block" disabled={!pendingCount} onClick={() => runBatch(globalOpts)}>
               <Wand2 />
               {pendingCount > 1 ? `Upscale All (${pendingCount})` : "Upscale Queue"}
             </button>
@@ -494,7 +589,6 @@ export function Studio({
         </div>
       </aside>
 
-      {/* Center Stage */}
       {job ? (
         <div className="col" style={{ minHeight: 0, minWidth: 0, gap: 8 }}>
           <CompareStage
@@ -505,10 +599,17 @@ export function Studio({
             diffToken={job.result?.diffToken ?? null}
             previewData={previewData}
             models={models}
-            selectedModel={opts.model}
+            selectedModel={activeOpts.model}
             onSelectModel={(id) => {
-              setOpts({ model: id });
+              setActiveOpts({ model: id });
               toast(`Switched model to ${models.find((m) => m.id === id)?.name ?? id}`, "success", 1800);
+            }}
+            arenaModels={arenaModels}
+            onToggleArenaModel={(id) => {
+              setArenaModels((cur) => {
+                if (cur.includes(id)) return cur.length > 2 ? cur.filter((x) => x !== id) : cur;
+                return cur.length >= 6 ? [...cur.slice(1), id] : [...cur, id];
+              });
             }}
             w={job.result?.width ?? job.width}
             h={job.result?.height ?? job.height}
@@ -516,6 +617,12 @@ export function Studio({
             onRoiChange={setRoi}
             roiSize={roiSize}
             onRoiSizeChange={setRoiSize}
+            crop={activeOpts.crop}
+            rotateDeg={activeOpts.rotateDeg}
+            flipH={activeOpts.flipH}
+            flipV={activeOpts.flipV}
+            onChangeCrop={(c) => setActiveOpts({ crop: c })}
+            onChangeTransform={(p) => setActiveOpts(p)}
             onRunPreview={() => runPreview("preview")}
             onRunArena={() => runPreview("arena")}
             onRequestDiff={requestDiff}
@@ -527,7 +634,6 @@ export function Studio({
             }
           />
 
-          {/* Compact Result HUD bar */}
           <div className="panel row" style={{ padding: "7px 12px", fontSize: 12, gap: 6 }}>
             {job.result ? (
               <>
@@ -563,12 +669,12 @@ export function Studio({
               <span style={{ color: "var(--danger)" }}>{job.error}</span>
             ) : (
               <>
-                <span className="muted">
-                  Source: <b>{job.name}</b> ({job.width}×{job.height}, {formatBytes(job.size)})
+                <span className="muted ellipsis grow">
+                  Source: <b>{job.name}</b> ({job.width}×{job.height}, {formatBytes(job.size)}
+                  {job.frameCount > 1 ? ` · Animated ${job.frameCount} frames` : ""})
                 </span>
-                <span className="grow" />
                 {job.status === "running" && <Loader2 className="spin" size={14} />}
-                <span className="faint">Click Quick Preview or Model Arena to test before full upscale</span>
+                <span className="faint">Click Preview or Arena to compare before upscaling</span>
               </>
             )}
           </div>
@@ -579,14 +685,21 @@ export function Studio({
         </div>
       )}
 
-      {/* Right Inspector */}
       <Inspector
-        opts={opts}
-        setOpts={setOpts}
+        opts={activeOpts}
+        setOpts={setActiveOpts}
+        isCustomOverride={!!job?.overrideOpts}
+        onToggleOverride={(enable) => {
+          if (!job) return;
+          patchJob(job.key, { overrideOpts: enable ? { ...globalOpts } : null });
+        }}
+        analysis={job?.analysis ?? null}
+        analyzing={analyzing}
+        onApplyAnalysis={applyMagickAuto}
         models={models}
         presets={presets}
         onSavePreset={async (name) => {
-          await api.presetsSave(name, "Custom user recipe", "Custom", JSON.stringify(opts));
+          await api.presetsSave(name, "Custom user recipe", "Custom", JSON.stringify(activeOpts));
           await onReloadPresets();
           toast(`Saved recipe “${name}”`, "success");
         }}
@@ -595,16 +708,29 @@ export function Studio({
           await onReloadPresets();
           toast("Deleted custom recipe", "info");
         }}
+        onImportPresets={async (list) => {
+          let added = 0;
+          for (const item of list) {
+            if (item?.name && item?.opts) {
+              await api.presetsSave(item.name, item.desc ?? "Imported recipe", item.category ?? "Custom", JSON.stringify({ ...DEFAULT_OPTS, ...item.opts }));
+              added++;
+            }
+          }
+          await onReloadPresets();
+          toast(`Imported ${added} recipe(s)`, "success");
+        }}
         hasCachedResult={job?.status === "done" && !!job.result}
+        histogram={job?.result ? job.result.liveHistogram ?? job.result.histogram : null}
         liveBusy={liveBusy}
         onSaveRefinish={saveRefinish}
         sampleSize={job ? [job.width, job.height] : [1920, 1080]}
         sampleName={job ? job.name : "artwork.png"}
+        isAnimatedGif={(job?.frameCount ?? 1) > 1}
         onQuickPreview={() => {
           setStageMode("preview");
           runPreview("preview");
         }}
-        onUpscaleOne={() => job && runBatch(opts, job.key)}
+        onUpscaleOne={() => job && runBatch(globalOpts, job.key)}
         busy={busy || !job}
         jobDone={job?.status === "done"}
         defaultOutDir={engine?.outDir ?? "Pictures\\Magick Upscaled"}

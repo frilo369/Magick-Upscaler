@@ -35,6 +35,7 @@ export const SETTING_DEFAULTS: Record<string, any> = {
   "watch.enabled": false,
   "watch.folder": "",
   "watch.autoRun": true,
+  "notify.onFinish": true,
   "upscale.opts": DEFAULT_OPTS,
 };
 

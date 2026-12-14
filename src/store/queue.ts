@@ -1,7 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
+import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { create } from "zustand";
 import { api } from "../lib/api";
-import type { PickedImage, UpscaleDone, UpscaleOpts } from "../lib/types";
+import type { HistogramData, ImageAnalysis, PickedImage, UpscaleDone, UpscaleOpts } from "../lib/types";
 import { uid } from "../lib/util";
 import { getSetting } from "./settings";
 import { askConfirm, toast, toastError } from "./ui";
@@ -9,6 +10,7 @@ import { askConfirm, toast, toastError } from "./ui";
 export interface ResultEntry extends UpscaleDone {
   liveToken?: string | null;
   diffToken?: string | null;
+  liveHistogram?: HistogramData | null;
 }
 
 export interface QueueJob extends PickedImage {
@@ -19,12 +21,14 @@ export interface QueueJob extends PickedImage {
   result?: ResultEntry;
   older?: ResultEntry[];
   overrideOpts?: UpscaleOpts | null;
+  analysis?: ImageAnalysis | null;
   error?: string;
 }
 
 interface QueueState {
   jobs: QueueJob[];
   selected: string | null;
+  copiedOpts: UpscaleOpts | null;
   busy: boolean;
   paused: boolean;
   stopping: boolean;
@@ -40,6 +44,7 @@ interface QueueState {
 export const useQueue = create<QueueState>(() => ({
   jobs: [],
   selected: null,
+  copiedOpts: null,
   busy: false,
   paused: false,
   stopping: false,
@@ -62,7 +67,6 @@ export function jobOf(key: string): QueueJob | undefined {
   return useQueue.getState().jobs.find((j) => j.key === key);
 }
 
-// Subscribe to backend progress events once (safe under mock environments too)
 if (typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__) {
   listen<{ id: string; pct: number; stage: string }>("magick://progress", (e) => {
     const { id, pct, stage } = e.payload;
@@ -174,13 +178,36 @@ export async function reverseJob(key: string) {
   }
 }
 
+async function maybeNotifyFinished(count: number, lastOutputName?: string) {
+  if (!getSetting<boolean>("notify.onFinish")) return;
+  if (typeof window === "undefined" || !(window as any).__TAURI_INTERNALS__) return;
+  try {
+    let granted = await isPermissionGranted();
+    if (!granted) {
+      granted = (await requestPermission()) === "granted";
+    }
+    if (!granted) return;
+    sendNotification({
+      title: "Magick Upscaler",
+      body:
+        count === 1
+          ? `Finished upscaling ${lastOutputName ?? "picture"}.`
+          : `Batch complete — upscaled ${count} pictures.`,
+    });
+  } catch {
+    // Ignore notification errors on unsupported hosts
+  }
+}
+
 export async function runOneJob(job: QueueJob, globalOpts: UpscaleOpts): Promise<boolean> {
   const prev = jobOf(job.key);
   const older = prev?.result ? [...(prev.older ?? []), prev.result] : (prev?.older ?? []);
+  const chosen = job.overrideOpts ?? globalOpts;
   const effective: UpscaleOpts = {
-    ...(job.overrideOpts ?? globalOpts),
-    tileSize: (job.overrideOpts ?? globalOpts).tileSize || getSetting<number>("engine.tileSize") || 0,
-    threads: (job.overrideOpts ?? globalOpts).threads || getSetting<string>("engine.threads") || "1:2:2",
+    ...chosen,
+    format: job.frameCount > 1 && chosen.preserveAnimation && job.name.toLowerCase().endsWith(".gif") ? "gif" : chosen.format,
+    tileSize: chosen.tileSize || getSetting<number>("engine.tileSize") || 0,
+    threads: chosen.threads || getSetting<string>("engine.threads") || "1:2:2",
     name: job.name.replace(/\.[^.]+$/, ""),
     baseDir: job.baseDir ?? null,
   };
@@ -191,7 +218,7 @@ export async function runOneJob(job: QueueJob, globalOpts: UpscaleOpts): Promise
       status: "done",
       pct: 100,
       stage: "Done",
-      result: { ...done, liveToken: null, diffToken: null },
+      result: { ...done, liveToken: null, diffToken: null, liveHistogram: null },
       older,
     });
     useQueue.setState((s) => ({ historyRev: s.historyRev + 1 }));
@@ -228,6 +255,7 @@ export async function runBatch(globalOpts: UpscaleOpts, onlyKey?: string) {
 
   let completed = 0;
   let totalMs = 0;
+  let lastName: string | undefined;
   try {
     for (const t of targets) {
       while (useQueue.getState().paused && !useQueue.getState().stopping) {
@@ -241,6 +269,7 @@ export async function runBatch(globalOpts: UpscaleOpts, onlyKey?: string) {
       const ok = await runOneJob(latest, globalOpts);
       if (ok) {
         completed++;
+        lastName = latest.name;
         totalMs += Date.now() - t0;
         useQueue.setState({
           batchDone: completed,
@@ -253,6 +282,9 @@ export async function runBatch(globalOpts: UpscaleOpts, onlyKey?: string) {
   }
   if (completed > 1) {
     toast(`Upscaled ${completed} pictures`, "success");
+  }
+  if (completed >= 1 && targets.length > 1) {
+    maybeNotifyFinished(completed, lastName);
   }
 }
 

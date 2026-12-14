@@ -1,9 +1,12 @@
-import { Cpu, Eye, FolderOpen, Image, Keyboard, Sparkles } from "lucide-react";
+import { Bell, Cpu, Eye, FolderOpen, Image, Keyboard, Sparkles } from "lucide-react";
+import { useEffect, useState } from "react";
 import { api, pickSingleFile, pickSingleFolder } from "../lib/api";
 import type { EngineInfo } from "../lib/types";
 import { cx } from "../lib/util";
 import { THEME_PRESETS, useSetting, useSettings } from "../store/settings";
 import { toast, toastError } from "../store/ui";
+
+const ACCENT_SWATCHES = ["#4f8cff", "#8b5cf6", "#a855f7", "#38bdf8", "#34d399", "#f43f5e", "#fbbf24", "#ec4899"];
 
 export function Settings({ engine, onReloadEngine }: { engine: EngineInfo | null; onReloadEngine: () => Promise<void> }) {
   const preset = useSetting<string>("theme.preset");
@@ -24,9 +27,16 @@ export function Settings({ engine, onReloadEngine }: { engine: EngineInfo | null
   const watchEnabled = useSetting<boolean>("watch.enabled");
   const watchFolder = useSetting<string>("watch.folder");
   const watchAutoRun = useSetting<boolean>("watch.autoRun");
+  const notifyOnFinish = useSetting<boolean>("notify.onFinish");
+
+  const [shellMenu, setShellMenu] = useState(false);
 
   const set = useSettings.getState().set;
   const setMany = useSettings.getState().setMany;
+
+  useEffect(() => {
+    api.shellMenuStatus().then(setShellMenu).catch(() => {});
+  }, []);
 
   const toggleWatch = async (nextEnabled: boolean, folderPath: string) => {
     try {
@@ -43,7 +53,7 @@ export function Settings({ engine, onReloadEngine }: { engine: EngineInfo | null
       <div className="page-head">
         <div>
           <h1>Settings</h1>
-          <p className="sub">Friloverse Cozy Night theme customization, GPU tuning, and automatic Watch Folder.</p>
+          <p className="sub">Friloverse Cozy Night theme customization, GPU tuning, Explorer integration, and Watch Folder.</p>
         </div>
       </div>
 
@@ -68,16 +78,16 @@ export function Settings({ engine, onReloadEngine }: { engine: EngineInfo | null
             ))}
           </div>
 
-          <div className="row" style={{ gap: 14 }}>
-            <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
-              Primary Accent
-              <input type="color" value={accent} onChange={(e) => setMany({ "theme.preset": "custom", "theme.accent": e.target.value })} />
-            </label>
-            <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
-              Secondary Accent
-              <input type="color" value={accent2} onChange={(e) => setMany({ "theme.preset": "custom", "theme.accent2": e.target.value })} />
-            </label>
-          </div>
+          <ColorRow
+            label="Primary Accent"
+            value={accent}
+            onChange={(v) => setMany({ "theme.preset": "custom", "theme.accent": v })}
+          />
+          <ColorRow
+            label="Secondary Accent"
+            value={accent2}
+            onChange={(v) => setMany({ "theme.preset": "custom", "theme.accent2": v })}
+          />
 
           <div className="row" style={{ gap: 8 }}>
             <button
@@ -123,7 +133,7 @@ export function Settings({ engine, onReloadEngine }: { engine: EngineInfo | null
           </div>
         </section>
 
-        {/* Engine & Hardware */}
+        {/* Engine & Hardware + Windows Integration */}
         <section className="panel settings-box">
           <div className="row">
             <Cpu size={16} color="var(--accent)" />
@@ -170,12 +180,39 @@ export function Settings({ engine, onReloadEngine }: { engine: EngineInfo | null
           </div>
 
           <div className="row" style={{ paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+            <Bell size={16} color="var(--accent)" />
+            <b style={{ fontSize: 15 }}>Windows Integration</b>
+          </div>
+
+          <label className="toggle-row">
+            <span className="grow">
+              Explorer Right-Click Menu
+              <small>Adds “Upscale with Magick Upscaler” on image files (current user)</small>
+            </span>
+            <button
+              type="button"
+              className={cx("toggle", shellMenu && "on")}
+              onClick={() =>
+                api
+                  .shellMenuSet(!shellMenu)
+                  .then((next) => {
+                    setShellMenu(next);
+                    toast(next ? "Added to Windows Explorer right-click menu" : "Removed from Windows Explorer menu", "success");
+                  })
+                  .catch(toastError)
+              }
+            />
+          </label>
+
+          <label className="toggle-row">
+            <span className="grow">Notify When Batch Finishes</span>
+            <button type="button" className={cx("toggle", notifyOnFinish && "on")} onClick={() => set("notify.onFinish", !notifyOnFinish)} />
+          </label>
+
+          <div className="row" style={{ paddingTop: 6, borderTop: "1px solid var(--border)" }}>
             <Eye size={16} color="var(--accent)" />
             <b style={{ fontSize: 15 }}>Watch Folder (Auto-Queue)</b>
           </div>
-          <p className="muted" style={{ fontSize: 12 }}>
-            Automatically picks up new pictures dropped into a folder while Magick Upscaler is open.
-          </p>
           <div className="row" style={{ gap: 6 }}>
             <input className="input grow" readOnly placeholder="No watch folder selected" value={watchFolder} />
             <button
@@ -220,6 +257,8 @@ export function Settings({ engine, onReloadEngine }: { engine: EngineInfo | null
               ["Ctrl + Shift + C", "Copy upscaled result to clipboard"],
               ["Ctrl + Enter", "Start upscaling queue"],
               ["Space (hold)", "Temporarily show original Before image"],
+              ["L", "Toggle floating 3.5× split Loupe lens"],
+              ["C", "Toggle interactive Crop & Transform mode"],
               ["P", "Toggle nearest-neighbor pixel grid"],
               ["+ / - / 0", "Zoom in / Zoom out / Fit to window"],
               ["Delete", "Remove selected item from queue"],
@@ -231,10 +270,44 @@ export function Settings({ engine, onReloadEngine }: { engine: EngineInfo | null
             ))}
           </div>
           <div className="faint" style={{ fontSize: 11.5, marginTop: "auto", paddingTop: 10, borderTop: "1px solid var(--border)" }}>
-            Magick Upscaler v1.0.0 · Powered by Upscayl NCNN Vulkan, Real-ESRGAN, Nomos 8K, UltraSharp, Remacri, HFA2k,
-            and SIMD Linear-Light Finishing. 100% local &amp; offline.
+            Magick Upscaler v2.0.0 · Powered by Upscayl NCNN Vulkan, Real-ESRGAN, Nomos 8K, UltraSharp, Remacri, HFA2k,
+            Magick Auto CV Analyzer, Animated GIF pipeline, and SIMD Linear-Light Finishing. 100% local &amp; offline.
           </div>
         </section>
+      </div>
+    </div>
+  );
+}
+
+function ColorRow({ label, value, onChange }: { label: string; value: string; onChange: (hex: string) => void }) {
+  const [hex, setHex] = useState(value);
+  useEffect(() => setHex(value), [value]);
+  return (
+    <div className="col" style={{ gap: 5 }}>
+      <div className="row" style={{ justifyContent: "space-between", fontSize: 12 }}>
+        <span>{label}</span>
+        <input
+          className="input mono"
+          style={{ width: 88, height: 24, fontSize: 11.5, padding: "0 7px" }}
+          value={hex}
+          onChange={(e) => {
+            const v = e.target.value;
+            setHex(v);
+            if (/^#[0-9a-f]{6}$/i.test(v)) onChange(v);
+          }}
+        />
+      </div>
+      <div className="row wrap" style={{ gap: 6 }}>
+        {ACCENT_SWATCHES.map((c) => (
+          <button
+            key={c}
+            type="button"
+            className={cx("swatch-mini", value.toLowerCase() === c.toLowerCase() && "on")}
+            style={{ background: c }}
+            title={c}
+            onClick={() => onChange(c)}
+          />
+        ))}
       </div>
     </div>
   );

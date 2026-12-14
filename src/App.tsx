@@ -4,15 +4,14 @@ import { Overlays } from "./components/Overlays";
 import { Shell } from "./components/Shell";
 import { useThemeVars } from "./components/Theme";
 import { api } from "./lib/api";
-import type { EngineInfo, PresetRow } from "./lib/types";
+import { DEFAULT_OPTS, type EngineInfo, type PresetRow } from "./lib/types";
 import { History } from "./modules/History";
 import { Models } from "./modules/Models";
 import { Settings } from "./modules/Settings";
 import { Studio } from "./modules/Studio";
 import { addPaths, runBatch, useQueue } from "./store/queue";
-import { DEFAULT_OPTS } from "./lib/types";
 import { getSetting, useSettings } from "./store/settings";
-import { useUI } from "./store/ui";
+import { goTab, useUI } from "./store/ui";
 
 export function App() {
   useThemeVars();
@@ -25,17 +24,13 @@ export function App() {
     try {
       const info = await api.upscaleInfo();
       setEngine(info);
-    } catch {
-      // Ignore during initial mock load
-    }
+    } catch {}
   }, []);
 
   const reloadPresets = useCallback(async () => {
     try {
       setPresets(await api.presetsList());
-    } catch {
-      // Ignore
-    }
+    } catch {}
   }, []);
 
   useEffect(() => {
@@ -45,13 +40,23 @@ export function App() {
       if (watchEnabled && watchFolder) {
         api.watchConfigure(true, watchFolder).catch(() => {});
       }
+      api
+        .takeLaunchPaths()
+        .then((paths) => {
+          if (paths?.length) {
+            goTab("studio");
+            addPaths(paths);
+          }
+        })
+        .catch(() => {});
     });
     reloadEngine();
     reloadPresets();
   }, [reloadEngine, reloadPresets]);
 
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
+    let unWatch: (() => void) | undefined;
+    let unOpen: (() => void) | undefined;
     if (typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__) {
       listen<{ path: string }>("magick://watch-file", async (ev) => {
         const added = await addPaths([ev.payload.path]);
@@ -61,11 +66,25 @@ export function App() {
         }
       })
         .then((fn) => {
-          unlisten = fn;
+          unWatch = fn;
+        })
+        .catch(() => {});
+
+      listen<string[]>("magick://open-paths", (ev) => {
+        if (ev.payload?.length) {
+          goTab("studio");
+          addPaths(ev.payload);
+        }
+      })
+        .then((fn) => {
+          unOpen = fn;
         })
         .catch(() => {});
     }
-    return () => unlisten?.();
+    return () => {
+      unWatch?.();
+      unOpen?.();
+    };
   }, []);
 
   if (!loaded) {

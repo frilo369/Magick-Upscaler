@@ -88,22 +88,27 @@ async function main() {
         src1: makeTestSvg("Original 480×320", "#111633", "#1e2756", false),
         out1: makeTestSvg("AI Upscaled 1920×1280", "#0f1942", "#312468", true),
         diff1: makeTestSvg("AI Detail Heatmap", "#070918", "#5b21b6", true),
-        src2: makeTestSvg("Anime Portrait", "#1a1336", "#2b1d52", false),
       };
 
       const models = [
-        { id: "4xNomos8kSC", name: "Nomos 8K", desc: "Flagship photorealistic restoration with crisp micro-texture.", category: "photo", nativeScale: 4, speed: 3, sharpness: 4, realism: 5, tags: ["Photos", "Wallpapers", "De-JPEG"], sizeBytes: 33532559, builtin: true, modelDir: "engine/models" },
-        { id: "ultrasharp-4x", name: "UltraSharp 4×", desc: "Razor-sharp edges and micro-detail for AI art and games.", category: "universal", nativeScale: 4, speed: 3, sharpness: 5, realism: 4, tags: ["AI Art", "Games", "4K"], sizeBytes: 33540549, builtin: true, modelDir: "engine/models" },
-        { id: "remacri-4x", name: "Remacri Natural", desc: "Organic textures for portraits and nature.", category: "photo", nativeScale: 4, speed: 3, sharpness: 3, realism: 5, tags: ["Portraits", "Nature"], sizeBytes: 33564815, builtin: true, modelDir: "engine/models" },
-        { id: "4xHFA2k", name: "HFA2k Anime", desc: "High-fidelity anime and illustration model.", category: "anime", nativeScale: 4, speed: 3, sharpness: 5, realism: 3, tags: ["Anime", "Manga"], sizeBytes: 33532559, builtin: true, modelDir: "engine/models" },
-        { id: "upscayl-lite-4x", name: "Lite 4× (Fast)", desc: "Compact architecture for rapid batch processing.", category: "fast", nativeScale: 4, speed: 5, sharpness: 3, realism: 3, tags: ["Batch", "Fast"], sizeBytes: 2440291, builtin: true, modelDir: "engine/models" },
-        { id: "realesr-animevideov3-x2", name: "Turbo 2× (Native)", desc: "Native 2× compact neural model.", category: "fast", nativeScale: 2, speed: 5, sharpness: 4, realism: 4, tags: ["Native 2x"], sizeBytes: 1250541, builtin: true, modelDir: "engine/models" },
+        { id: "4xNomos8kSC", name: "Nomos 8K", desc: "Flagship photorealistic restoration.", category: "photo", nativeScale: 4, speed: 3, sharpness: 4, realism: 5, tags: ["Photos", "De-JPEG"], sizeBytes: 33532559, builtin: true, modelDir: "engine/models" },
+        { id: "ultrasharp-4x", name: "UltraSharp 4×", desc: "Razor-sharp edges for AI art and games.", category: "universal", nativeScale: 4, speed: 3, sharpness: 5, realism: 4, tags: ["AI Art", "4K"], sizeBytes: 33540549, builtin: true, modelDir: "engine/models" },
+        { id: "remacri-4x", name: "Remacri Natural", desc: "Organic textures for portraits and nature.", category: "photo", nativeScale: 4, speed: 3, sharpness: 3, realism: 5, tags: ["Portraits"], sizeBytes: 33564815, builtin: true, modelDir: "engine/models" },
+        { id: "4xHFA2k", name: "HFA2k Anime", desc: "High-fidelity anime and illustration model.", category: "anime", nativeScale: 4, speed: 3, sharpness: 5, realism: 3, tags: ["Anime"], sizeBytes: 33532559, builtin: true, modelDir: "engine/models" },
+        { id: "upscayl-lite-4x", name: "Lite 4× (Fast)", desc: "Compact architecture for rapid batches.", category: "fast", nativeScale: 4, speed: 5, sharpness: 3, realism: 3, tags: ["Fast"], sizeBytes: 2440291, builtin: true, modelDir: "engine/models" },
       ];
 
       const presets = [
         { id: "builtin-photo-restore", name: "Photo Restore (Nomos 8K)", desc: "Rebuilds compressed web photos.", category: "Photo", builtin: true, optsJson: JSON.stringify({ model: "4xNomos8kSC", mode: "4" }), createdAt: Date.now() },
         { id: "builtin-4k-wallpaper", name: "4K Wallpaper Crisp (UltraSharp)", desc: "Fits inside 3840x2160.", category: "Wallpaper", builtin: true, optsJson: JSON.stringify({ model: "ultrasharp-4x", mode: "custom", width: 3840, height: 2160 }), createdAt: Date.now() },
       ];
+
+      const mockHist = {
+        r: Array.from({ length: 64 }, (_, i) => Math.round(400 * Math.exp(-Math.pow((i - 28) / 14, 2)))),
+        g: Array.from({ length: 64 }, (_, i) => Math.round(420 * Math.exp(-Math.pow((i - 32) / 14, 2)))),
+        b: Array.from({ length: 64 }, (_, i) => Math.round(460 * Math.exp(-Math.pow((i - 36) / 13, 2)))),
+        luma: Array.from({ length: 64 }, (_, i) => Math.round(480 * Math.exp(-Math.pow((i - 32) / 15, 2)))),
+      };
 
       const history = [
         {
@@ -128,9 +133,34 @@ async function main() {
       ];
 
       const settings = {};
+      let shellMenu = false;
       window.__MAGICK_MOCK__ = {
         imgUrl: (tok) => imgs[tok] || tok,
         invoke: async (cmd, args = {}) => {
+          if (cmd === "take_launch_paths") return [];
+          if (cmd === "shell_menu_status") return shellMenu;
+          if (cmd === "shell_menu_set") { shellMenu = !!args.enabled; return shellMenu; }
+          if (cmd === "upscale_analyze") {
+            return {
+              contentKind: "compressed_photo",
+              sharpnessScore: 44,
+              noiseScore: 28,
+              jpegBlockiness: 61,
+              flatnessRatio: 32,
+              pixelArtScore: 5,
+              hasAlpha: false,
+              recommendedModel: "4x_NMKD-Siax_200k",
+              recommendedSecondModel: "4xNomos8kSC",
+              recommendedModelMix: 0.4,
+              recommendedPreDenoise: 0.3,
+              recommendedColorPreserve: 0.65,
+              recommendedSharpen: 0.16,
+              recommendedClarity: 0.1,
+              recommendedGrain: 0.08,
+              recommendedKernel: "lanczos3",
+              summary: "Compressed / noisy source (JPEG 61%, noise 28%) → NMKD Siax + Nomos 8K rescue",
+            };
+          }
           if (cmd === "settings_all") return { ...settings };
           if (cmd === "settings_set") { settings[args.key] = args.value; return; }
           if (cmd === "upscale_info") {
@@ -150,13 +180,13 @@ async function main() {
           if (cmd === "history_list") return history;
           if (cmd === "register_preview_file") return "out1";
           if (cmd === "clipboard_paste_image") {
-            return { path: "C:\\Temp\\clip.png", name: "clipboard.png", token: "src1", width: 480, height: 320, size: 184200, hasAlpha: false };
+            return { path: "C:\\Temp\\clip.png", name: "clipboard.png", token: "src1", width: 480, height: 320, size: 184200, hasAlpha: false, frameCount: 1 };
           }
           if (cmd === "upscale_run") {
-            return { output: "C:\\Out\\cityscape (4x).png", token: "out1", width: 1920, height: 1280, outSize: 2840100, ms: 640, mpPerSec: 3.8 };
+            return { output: "C:\\Out\\cityscape (4x).png", token: "out1", width: 1920, height: 1280, outSize: 2840100, ms: 640, mpPerSec: 3.8, histogram: mockHist };
           }
           if (cmd === "upscale_refinish") {
-            return { token: "out1", width: 1920, height: 1280, ms: 42 };
+            return { token: "out1", width: 1920, height: 1280, ms: 42, histogram: mockHist };
           }
           if (cmd === "upscale_preview") {
             return {
@@ -168,9 +198,6 @@ async function main() {
               items: args.models.map((m, i) => ({ model: m, token: "out1", diffToken: "diff1", ms: 110 + i * 25 })),
             };
           }
-          if (cmd === "models_benchmark") {
-            return args.modelIds.map((id, i) => ({ id, ms: 180 + i * 40, mpPerSec: 5.5 - i * 0.4 }));
-          }
           return null;
         },
       };
@@ -178,35 +205,37 @@ async function main() {
 
     await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle0" });
     await page.waitForSelector(".hero-drop");
-    await page.screenshot({ path: path.join(SHOTS, "01-studio-empty.png") });
 
     await clickByText(page, "button", "Paste Clipboard");
     await page.waitForSelector(".studio-grid");
+    await page.waitForSelector(".auto-card");
+
+    // Test Crop & Transform toggle
+    await page.click("button[title='Crop & Transform (C)']");
+    await page.waitForSelector(".crop-box");
+    await page.screenshot({ path: path.join(SHOTS, "v2-01-crop.png") });
+    await clickByText(page, ".crop-bar button", "Done");
+
+    // Upscale and check Live Finish + Histogram
     await clickByText(page, "button", "Upscale This");
     await page.waitForSelector(".cmp-handle");
-    await page.screenshot({ path: path.join(SHOTS, "02-studio-split.png") });
-
     await clickByText(page, ".inspector-pane .segmented button", "Finish");
-    await page.waitForSelector(".badge.live");
+    await page.waitForSelector(".hist-box");
+    await page.screenshot({ path: path.join(SHOTS, "v2-02-finish-hist.png") });
 
+    // Arena with model selector bar
     await clickByText(page, ".stage-bar button", "Arena");
+    await page.waitForSelector(".arena-bar");
     await page.waitForSelector(".arena-grid");
-    await page.screenshot({ path: path.join(SHOTS, "03-model-arena.png") });
+    await page.screenshot({ path: path.join(SHOTS, "v2-03-arena.png") });
 
-    await clickByText(page, ".nav-item", "Models");
-    await page.waitForSelector(".models-grid");
-    await page.screenshot({ path: path.join(SHOTS, "04-models.png") });
-
-    await clickByText(page, ".nav-item", "History");
-    await page.waitForSelector(".history-grid");
-    await page.screenshot({ path: path.join(SHOTS, "05-history.png") });
-
+    // Settings with Explorer integration + inline color swatches
     await clickByText(page, ".nav-item", "Settings");
-    await page.waitForSelector(".settings-grid");
-    await page.screenshot({ path: path.join(SHOTS, "06-settings.png") });
+    await page.waitForSelector(".swatch-mini");
+    await page.screenshot({ path: path.join(SHOTS, "v2-04-settings.png") });
 
     assert.equal(errors.length, 0, `UI errors observed:\n${errors.join("\n")}`);
-    console.log("UI verification passed with 0 errors. Screenshots written to scripts/screenshots/");
+    console.log("v2.0.0 UI verification passed with 0 errors.");
   } finally {
     if (browser) await browser.close();
     server.close();

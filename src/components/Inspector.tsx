@@ -1,23 +1,33 @@
-import { Check, FolderOpen, RotateCcw, Save, ScanEye, Sparkles, Trash2, Wand2 } from "lucide-react";
-import { useState } from "react";
+import { Check, Download, FolderOpen, RotateCcw, Save, ScanEye, Sparkles, Trash2, Upload, Wand2 } from "lucide-react";
+import { useRef, useState } from "react";
 import { pickSingleFolder } from "../lib/api";
-import { DEFAULT_OPTS, type ModelInfo, type PresetRow, type UpscaleOpts } from "../lib/types";
+import { DEFAULT_OPTS, type HistogramData, type ImageAnalysis, type ModelInfo, type PresetRow, type UpscaleOpts } from "../lib/types";
 import { computeTargetSize, cx, previewFilename } from "../lib/util";
+import { toast } from "../store/ui";
+import { Histogram } from "./Histogram";
 
 type InspectorTab = "ai" | "pre" | "finish" | "export";
 
 export function Inspector({
   opts,
   setOpts,
+  isCustomOverride,
+  onToggleOverride,
+  analysis,
+  analyzing,
+  onApplyAnalysis,
   models,
   presets,
   onSavePreset,
   onDeletePreset,
+  onImportPresets,
   hasCachedResult,
+  histogram,
   liveBusy,
   onSaveRefinish,
   sampleSize,
   sampleName,
+  isAnimatedGif,
   onQuickPreview,
   onUpscaleOne,
   busy,
@@ -26,15 +36,23 @@ export function Inspector({
 }: {
   opts: UpscaleOpts;
   setOpts: (p: Partial<UpscaleOpts>) => void;
+  isCustomOverride: boolean;
+  onToggleOverride: (enable: boolean) => void;
+  analysis: ImageAnalysis | null;
+  analyzing: boolean;
+  onApplyAnalysis: () => void;
   models: ModelInfo[];
   presets: PresetRow[];
   onSavePreset: (name: string) => Promise<void>;
   onDeletePreset: (id: string) => Promise<void>;
+  onImportPresets: (list: { name: string; desc?: string; category?: string; opts: Partial<UpscaleOpts> }[]) => Promise<void>;
   hasCachedResult: boolean;
+  histogram?: HistogramData | null;
   liveBusy: boolean;
   onSaveRefinish: () => void;
   sampleSize: [number, number];
   sampleName: string;
+  isAnimatedGif: boolean;
   onQuickPreview: () => void;
   onUpscaleOne: () => void;
   busy: boolean;
@@ -45,6 +63,7 @@ export function Inspector({
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState("");
   const [selectedPresetId, setSelectedPresetId] = useState("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [ow, oh] = computeTargetSize(sampleSize[0], sampleSize[1], opts);
   const scaleLabel = opts.mode === "custom" ? `${ow}x${oh}` : `${opts.mode}x`;
@@ -56,15 +75,44 @@ export function Inspector({
     try {
       const parsed = JSON.parse(p.optsJson);
       setOpts({ ...DEFAULT_OPTS, ...parsed });
-    } catch {
-      // Ignore malformed preset JSON
-    }
+    } catch {}
+  };
+
+  const exportRecipesJson = () => {
+    const custom = presets.filter((p) => !p.builtin);
+    const payload = (custom.length ? custom : presets).map((p) => ({
+      name: p.name,
+      desc: p.desc,
+      category: p.category,
+      opts: JSON.parse(p.optsJson),
+    }));
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "magick-upscaler-recipes.json";
+    a.click();
+    URL.revokeObjectURL(url);
+    toast("Exported recipes JSON", "success", 2000);
   };
 
   return (
     <aside className="inspector-pane panel">
-      {/* Recipe Bar */}
-      <div className="row" style={{ gap: 6 }}>
+      {/* Per-image override toggle */}
+      <div className={cx("override-bar", isCustomOverride && "custom")}>
+        <span className="grow">
+          {isCustomOverride ? <b>Custom settings for this image</b> : "Using Global Settings"}
+        </span>
+        <button
+          type="button"
+          className={cx("toggle", isCustomOverride && "on")}
+          title="Give this picture its own independent settings"
+          onClick={() => onToggleOverride(!isCustomOverride)}
+        />
+      </div>
+
+      {/* Recipe Bar + JSON Import/Export */}
+      <div className="row" style={{ gap: 4 }}>
         <select
           className="select-native grow"
           value={selectedPresetId}
@@ -78,19 +126,36 @@ export function Inspector({
             </option>
           ))}
         </select>
-        <button
-          className="icon-btn sm"
-          title="Save current settings as a preset"
-          onClick={() => setSavingPreset((v) => !v)}
-        >
+        <button className="icon-btn sm" title="Save current settings as preset" onClick={() => setSavingPreset((v) => !v)}>
           <Save />
         </button>
+        <button className="icon-btn sm" title="Export recipes (.json)" onClick={exportRecipesJson}>
+          <Download />
+        </button>
+        <button className="icon-btn sm" title="Import recipes (.json)" onClick={() => fileInputRef.current?.click()}>
+          <Upload />
+        </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json"
+          style={{ display: "none" }}
+          onChange={async (e) => {
+            const f = e.target.files?.[0];
+            if (!f) return;
+            try {
+              const parsed = JSON.parse(await f.text());
+              if (Array.isArray(parsed)) {
+                await onImportPresets(parsed);
+              }
+            } catch {
+              toast("Invalid recipe JSON file", "error");
+            }
+            e.target.value = "";
+          }}
+        />
         {selectedPresetId && !presets.find((x) => x.id === selectedPresetId)?.builtin && (
-          <button
-            className="icon-btn sm"
-            title="Delete selected preset"
-            onClick={() => onDeletePreset(selectedPresetId)}
-          >
+          <button className="icon-btn sm" title="Delete selected preset" onClick={() => onDeletePreset(selectedPresetId)}>
             <Trash2 />
           </button>
         )}
@@ -147,11 +212,52 @@ export function Inspector({
       <div className="inspector-scroll">
         {tab === "ai" && (
           <>
+            {/* Magick Auto Intelligence Card */}
+            <div className="auto-card">
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <span className="row" style={{ gap: 5, fontSize: 12, fontWeight: 600 }}>
+                  <Sparkles size={13} color="var(--accent)" /> Magick Auto
+                </span>
+                {analysis && (
+                  <span className="badge accent" style={{ textTransform: "capitalize" }}>
+                    {analysis.contentKind.replace("_", " ")}
+                  </span>
+                )}
+              </div>
+              {analyzing ? (
+                <span className="faint" style={{ fontSize: 11.5 }}>Analyzing image characteristics…</span>
+              ) : analysis ? (
+                <>
+                  <span style={{ fontSize: 11.5, color: "var(--text-2)", lineHeight: 1.35 }}>{analysis.summary}</span>
+                  <div className="row wrap" style={{ gap: 4 }}>
+                    <span className="badge">Sharp {analysis.sharpnessScore}%</span>
+                    <span className="badge">Noise {analysis.noiseScore}%</span>
+                    <span className="badge">JPEG {analysis.jpegBlockiness}%</span>
+                  </div>
+                  <button className="btn sm primary" onClick={onApplyAnalysis}>
+                    <Wand2 size={12} /> Apply Magick Auto
+                  </button>
+                </>
+              ) : (
+                <span className="faint" style={{ fontSize: 11.5 }}>Ready to analyze</span>
+              )}
+              <label className="toggle-row" style={{ paddingTop: 2 }}>
+                <span className="grow" style={{ fontSize: 11.5 }}>
+                  Auto-Match Each Image in Batch
+                </span>
+                <button
+                  type="button"
+                  className={cx("toggle", opts.autoMatch && "on")}
+                  onClick={() => setOpts({ autoMatch: !opts.autoMatch })}
+                />
+              </label>
+            </div>
+
             <div className="sec-label">
               <span>Primary AI Model</span>
               <span className="badge accent">{models.find((m) => m.id === opts.model)?.nativeScale ?? 4}× Native</span>
             </div>
-            <div className="col" style={{ gap: 5, maxHeight: 220, overflowY: "auto", paddingRight: 2 }}>
+            <div className="col" style={{ gap: 5, maxHeight: 200, overflowY: "auto", paddingRight: 2 }}>
               {models.map((m) => (
                 <button
                   key={m.id}
@@ -258,6 +364,7 @@ export function Inspector({
 
             <div className="faint" style={{ fontSize: 11.5 }}>
               Target: <b style={{ color: "var(--text)" }}>{ow} × {oh}</b> px ({((ow * oh) / 1_000_000).toFixed(1)} MP)
+              {opts.crop ? " (cropped)" : ""}
             </div>
 
             <label className="toggle-row">
@@ -309,7 +416,7 @@ export function Inspector({
               onChange={(v) => setOpts({ preDenoise: v })}
             />
 
-            <div className="sec-label">Transparency &amp; Alpha</div>
+            <div className="sec-label">Transparency, Alpha &amp; Animation</div>
             <label className="toggle-row">
               <span className="grow">
                 Alpha Edge-Bleeding
@@ -332,11 +439,24 @@ export function Inspector({
                 <option value="ai">Dedicated AI Alpha Pass (crisp vector cutouts)</option>
               </select>
             </div>
+            <label className="toggle-row">
+              <span className="grow">
+                Preserve Animated GIF Frames
+                <small>{isAnimatedGif ? "Animated GIF detected — upscales all frames" : "Upscales every frame & delay for animated GIFs"}</small>
+              </span>
+              <button
+                type="button"
+                className={cx("toggle", opts.preserveAnimation && "on")}
+                onClick={() => setOpts({ preserveAnimation: !opts.preserveAnimation })}
+              />
+            </label>
           </>
         )}
 
         {tab === "finish" && (
           <>
+            {histogram && <Histogram data={histogram} />}
+
             <div className="sec-label">
               <span>Linear-Light Finishing</span>
               <button
@@ -351,9 +471,12 @@ export function Inspector({
                     sharpenThreshold: 2,
                     clarity: 0,
                     postDenoise: 0,
+                    defringe: 0,
                     grain: 0,
                     exposure: 0,
                     contrast: 0,
+                    shadows: 0,
+                    highlights: 0,
                     vibrance: 0,
                     warmth: 0,
                   })
@@ -378,10 +501,13 @@ export function Inspector({
             <Slider label="Luma Sharpen" value={opts.sharpenAmount} min={0} max={1.2} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ sharpenAmount: v })} />
             <Slider label="Sharpen Radius" value={opts.sharpenRadius} min={0.4} max={2.5} step={0.1} fmt={(v) => `${v.toFixed(1)} px`} onChange={(v) => setOpts({ sharpenRadius: v })} />
             <Slider label="Clarity (Micro-Contrast)" value={opts.clarity} min={-0.3} max={0.8} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ clarity: v })} />
+            <Slider label="Chromatic Defringe" value={opts.defringe} min={0} max={1} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} hint="Removes purple/green color fringes on crisp edges" onChange={(v) => setOpts({ defringe: v })} />
             <Slider label="Post-Denoise" value={opts.postDenoise} min={0} max={1} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ postDenoise: v })} />
             <Slider label="Organic Film Grain" value={opts.grain} min={0} max={0.8} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ grain: v })} />
             <Slider label="Exposure" value={opts.exposure} min={-0.5} max={0.5} step={0.05} fmt={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} EV`} onChange={(v) => setOpts({ exposure: v })} />
             <Slider label="Contrast" value={opts.contrast} min={-0.4} max={0.4} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ contrast: v })} />
+            <Slider label="Shadows" value={opts.shadows} min={-0.5} max={0.5} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ shadows: v })} />
+            <Slider label="Highlights" value={opts.highlights} min={-0.5} max={0.5} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ highlights: v })} />
             <Slider label="Vibrance" value={opts.vibrance} min={-0.4} max={0.5} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ vibrance: v })} />
             <Slider label="Warmth" value={opts.warmth} min={-0.4} max={0.4} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setOpts({ warmth: v })} />
 
@@ -402,11 +528,11 @@ export function Inspector({
           <>
             <div className="sec-label">Format &amp; Encoding</div>
             <div className="segmented" style={{ width: "100%", justifyContent: "space-between" }}>
-              {(["png", "jpg", "webp", "avif", "tiff"] as const).map((fmt) => (
+              {(["png", "jpg", "webp", "avif", "tiff", "gif", "ico"] as const).map((fmt) => (
                 <button
                   key={fmt}
                   className={cx(opts.format === fmt && "on")}
-                  style={{ flex: 1, justifyContent: "center", textTransform: "uppercase" }}
+                  style={{ flex: 1, padding: "0 2px", justifyContent: "center", textTransform: "uppercase", fontSize: 11 }}
                   onClick={() => setOpts({ format: fmt })}
                 >
                   {fmt}
@@ -415,11 +541,30 @@ export function Inspector({
             </div>
 
             {opts.format === "png" && (
-              <select className="select-native" value={opts.pngCompression} onChange={(e) => setOpts({ pngCompression: e.target.value as any })}>
-                <option value="fast">PNG Compression: Fast</option>
-                <option value="balanced">PNG Compression: Balanced</option>
-                <option value="max">PNG Compression: Maximum (Smallest)</option>
-              </select>
+              <>
+                <select className="select-native" value={opts.pngCompression} onChange={(e) => setOpts({ pngCompression: e.target.value as any })}>
+                  <option value="fast">PNG Compression: Fast</option>
+                  <option value="balanced">PNG Compression: Balanced</option>
+                  <option value="max">PNG Compression: Maximum (Smallest)</option>
+                </select>
+                <label className="toggle-row">
+                  <span className="grow">
+                    16-Bit Color Depth PNG
+                    <small>Studio-grade 16 bits/channel archival export</small>
+                  </span>
+                  <button
+                    type="button"
+                    className={cx("toggle", opts.png16bit && "on")}
+                    onClick={() => setOpts({ png16bit: !opts.png16bit })}
+                  />
+                </label>
+              </>
+            )}
+
+            {opts.format === "ico" && (
+              <span className="faint" style={{ fontSize: 11.5 }}>
+                Exports a multi-resolution Windows icon (.ico) containing 256, 128, 64, 48, 32, and 16 px frames.
+              </span>
             )}
 
             {opts.format === "webp" && (

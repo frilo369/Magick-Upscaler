@@ -11,13 +11,16 @@ Built with **Tauri 2 + Rust + React 19 + TypeScript + Zustand + Vite**.
 - `cd src-tauri; cargo test --lib` — Rust unit tests
 - `cd src-tauri; cargo test --lib -- --ignored --nocapture` — real GPU integration tests
 - `node scripts/test-ui.cjs` — production UI smoke & screenshot check against `dist/`
+- `node scripts/bump-version.mjs X.Y.Z` — bump version across `package.json`, `Cargo.toml`, `tauri.conf.json`
+- `python scripts/make-installer-art.py` — regenerate Cozy Night NSIS installer BMP artwork
 - `corepack pnpm tauri build` — build release exe and NSIS installer
 
 ## Layout
 
 - `src-tauri/engine/` — bundled `upscayl-bin.exe` + 13 curated `.param`/`.bin` models (no runtime downloads)
-- `src-tauri/src/` — `error.rs`, `state.rs`, `db.rs`, `protocol.rs`, `models.rs`, `engine.rs`, `finish.rs`, `upscale.rs`, `watch.rs`, `lib.rs`
-- `src/` — `modules/` (`Studio`, `Models`, `History`, `Settings`), `components/` (`Shell`, `Theme`, `CompareStage`, `Inspector`, `ui`), `store/`, `lib/`, `styles/`
+- `src-tauri/installer/` — Cozy Night NSIS `sidebar.bmp` and `header.bmp`
+- `src-tauri/src/` — `analyze.rs` (Magick Auto CV), `gif_upscale.rs` (animated GIFs), `shell_ext.rs` (Explorer right-click menu), `finish.rs` (linear-light DSP, crop/transform, histogram, 16-bit PNG/ICO/AVIF/WebP), `upscale.rs`, `engine.rs`, `models.rs`, `db.rs`, `protocol.rs`, `watch.rs`, `state.rs`, `error.rs`, `lib.rs`
+- `src/` — `modules/` (`Studio`, `Models`, `History`, `Settings`), `components/` (`Shell`, `Theme`, `CompareStage`, `Inspector`, `Histogram`, `Overlays`), `store/`, `lib/`, `styles/`
 
 ## Rules & Conventions
 

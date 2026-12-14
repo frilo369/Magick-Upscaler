@@ -1,7 +1,7 @@
 use crate::db::{clear_history, delete_history, delete_history_by_out_path, delete_preset, has_history_output, insert_history, list_history, list_presets, new_id, now_ms, save_preset, HistoryRow, PresetRow};
 use crate::engine::{cancel_job, engine_dir, gpu_lock, gpus_with_stats, pick_gpu, run_ncnn, GpuInfo, Job};
 use crate::error::{fail, AppError, AppResult};
-use crate::finish::{apply_post_fx, bilateral_denoise, blend_linear, bleed_alpha_edges, diff_heatmap, has_alpha, open_upright, preserve_color, probe_dimensions, resize_cover_linear, resize_linear, save_encoded, save_fast_png, FinishOpts};
+use crate::finish::{apply_crop_and_transform, apply_post_fx, bilateral_denoise, blend_linear, bleed_alpha_edges, compute_histogram, diff_heatmap, has_alpha, open_upright, preserve_color, probe_dimensions, resize_cover_linear, resize_linear, save_encoded, save_fast_png, CropRect, FinishOpts, HistogramData};
 use crate::models::{list_all_models, resolve_model, ModelInfo};
 use crate::state::{ext_of, safe_name, AppState, LockExt};
 use image::{DynamicImage, RgbaImage};
@@ -140,11 +140,17 @@ pub struct UpscaleOpts {
     pub tile_size: u32,
     pub threads: String,
 
-    // Pre-processing & Alpha
+    // Pre-processing, Crop/Transform & Alpha
+    pub crop: Option<CropRect>,
+    pub rotate_deg: u16,
+    pub flip_h: bool,
+    pub flip_v: bool,
     pub pre_scale: f32,
     pub pre_denoise: f32,
     pub alpha_bleed: bool,
     pub alpha_mode: String, // "ai" | "lanczos"
+    pub auto_match: bool,
+    pub preserve_animation: bool,
 
     // Finishing (linear light)
     pub strength: f32,
@@ -154,9 +160,12 @@ pub struct UpscaleOpts {
     pub sharpen_threshold: u8,
     pub clarity: f32,
     pub post_denoise: f32,
+    pub defringe: f32,
     pub grain: f32,
     pub exposure: f32,
     pub contrast: f32,
+    pub shadows: f32,
+    pub highlights: f32,
     pub vibrance: f32,
     pub warmth: f32,
     pub resize_kernel: String,
@@ -166,6 +175,7 @@ pub struct UpscaleOpts {
     pub quality: u8,
     pub webp_lossless: bool,
     pub png_compression: String,
+    pub png_16bit: bool,
     pub out_mode: String, // "custom" | "same_folder" | "subfolder"
     pub out_dir: Option<String>,
     pub subfolder_name: String,
@@ -195,10 +205,16 @@ impl Default for UpscaleOpts {
             tile_size: 0,
             threads: "1:2:2".into(),
 
+            crop: None,
+            rotate_deg: 0,
+            flip_h: false,
+            flip_v: false,
             pre_scale: 1.0,
             pre_denoise: 0.0,
             alpha_bleed: true,
             alpha_mode: "lanczos".into(),
+            auto_match: false,
+            preserve_animation: true,
 
             strength: 1.0,
             color_preserve: 0.35,
@@ -207,9 +223,12 @@ impl Default for UpscaleOpts {
             sharpen_threshold: 2,
             clarity: 0.0,
             post_denoise: 0.0,
+            defringe: 0.0,
             grain: 0.0,
             exposure: 0.0,
             contrast: 0.0,
+            shadows: 0.0,
+            highlights: 0.0,
             vibrance: 0.0,
             warmth: 0.0,
             resize_kernel: "lanczos3".into(),
@@ -218,6 +237,7 @@ impl Default for UpscaleOpts {
             quality: 94,
             webp_lossless: false,
             png_compression: "fast".into(),
+            png_16bit: false,
             out_mode: "custom".into(),
             out_dir: None,
             subfolder_name: "Upscaled".into(),
@@ -242,9 +262,12 @@ impl UpscaleOpts {
             sharpen_threshold: self.sharpen_threshold,
             clarity: self.clarity,
             post_denoise: self.post_denoise,
+            defringe: self.defringe,
             grain: self.grain,
             exposure: self.exposure,
             contrast: self.contrast,
+            shadows: self.shadows,
+            highlights: self.highlights,
             vibrance: self.vibrance,
             warmth: self.warmth,
             resize_kernel: self.resize_kernel.clone(),
@@ -443,6 +466,7 @@ pub struct Picked {
     pub height: u32,
     pub size: u64,
     pub has_alpha: bool,
+    pub frame_count: u32,
     pub base_dir: Option<String>,
 }
 
@@ -471,6 +495,7 @@ pub async fn upscale_open(paths: Vec<String>) -> AppResult<Vec<Picked>> {
             let Ok((w, h, _)) = probe_dimensions(&p) else { continue };
             let ext = ext_of(&p);
             let alpha_hint = matches!(ext.as_str(), "png" | "webp" | "tiff" | "tif" | "gif");
+            let frame_count = crate::gif_upscale::probe_gif_frames(&p);
             out.push(Picked {
                 name: p.file_name().and_then(|n| n.to_str()).unwrap_or("picture").to_string(),
                 token: register_path(&p),
@@ -479,6 +504,7 @@ pub async fn upscale_open(paths: Vec<String>) -> AppResult<Vec<Picked>> {
                 width: w,
                 height: h,
                 has_alpha: alpha_hint,
+                frame_count,
                 base_dir,
             });
         }
@@ -509,6 +535,7 @@ pub async fn clipboard_paste_image(app: AppHandle) -> AppResult<Picked> {
             height: rgba.height(),
             size,
             has_alpha: has_alpha(&rgba),
+            frame_count: 1,
             base_dir: None,
         })
     })
@@ -758,12 +785,39 @@ pub struct Done {
     pub out_size: u64,
     pub ms: u64,
     pub mp_per_sec: f64,
+    pub histogram: HistogramData,
 }
 
 #[tauri::command]
-pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String, path: String, opts: UpscaleOpts) -> AppResult<Done> {
+pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String, path: String, mut opts: UpscaleOpts) -> AppResult<Done> {
     let job = Job::begin(id.clone())?;
     let dir = engine_dir(&app).ok_or_else(|| AppError::Msg("The AI engine is missing from this installation.".into()))?;
+
+    if opts.auto_match {
+        let p_clone = path.clone();
+        let crop_c = opts.crop.clone();
+        let (rot, fh, fv) = (opts.rotate_deg, opts.flip_h, opts.flip_v);
+        if let Ok(analysis) = tauri::async_runtime::spawn_blocking(move || -> AppResult<crate::analyze::ImageAnalysis> {
+            let p = Path::new(&p_clone);
+            let is_jpg = matches!(ext_of(p).as_str(), "jpg" | "jpeg" | "jfif");
+            let mut rgba = open_upright(p)?.to_rgba8();
+            rgba = apply_crop_and_transform(rgba, crop_c.as_ref(), rot, fh, fv);
+            Ok(crate::analyze::analyze_rgba(&rgba, is_jpg))
+        })
+        .await
+        .map_err(|e| AppError::Msg(e.to_string()))?
+        {
+            opts.model = analysis.recommended_model;
+            opts.second_model = analysis.recommended_second_model;
+            opts.model_mix = analysis.recommended_model_mix;
+            opts.pre_denoise = analysis.recommended_pre_denoise;
+            opts.color_preserve = analysis.recommended_color_preserve;
+            opts.sharpen_amount = analysis.recommended_sharpen;
+            opts.clarity = analysis.recommended_clarity;
+            opts.grain = analysis.recommended_grain;
+            opts.resize_kernel = analysis.recommended_kernel;
+        }
+    }
 
     let (m1, m2, chosen_gpu) = {
         let conn = state.db.guard();
@@ -802,9 +856,142 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
         let job_wd = work_base.join(format!("job-{}", new_id()));
         std::fs::create_dir_all(&job_wd)?;
 
-        let res: AppResult<(Done, CachedResult, HistoryRow)> = (|| {
+        let res: AppResult<(Done, Option<CachedResult>, HistoryRow)> = (|| {
             emit_progress(&app_handle, &job.id, 0.0, "Preparing");
-            let orig_rgba = open_upright(&src)?.to_rgba8();
+            let ext = match opts.format.as_str() {
+                "jpg" | "jpeg" => "jpg",
+                "webp" => "webp",
+                "avif" => "avif",
+                "tiff" => "tiff",
+                "bmp" => "bmp",
+                "gif" => "gif",
+                "ico" => "ico",
+                _ => "png",
+            };
+            let gpu = pick_gpu(&app_handle, chosen_gpu);
+            let is_anim_gif = ext_of(&src) == "gif"
+                && opts.preserve_animation
+                && ext == "gif"
+                && crate::gif_upscale::probe_gif_frames(&src) > 1;
+
+            let stem_raw = opts
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| src.file_stem().and_then(|s| s.to_str()).unwrap_or("picture").to_string());
+            let stem = sanitize_filename_part(&stem_raw);
+            let model_tag = match &m2 {
+                Some(sec) => format!("{}+{}", m1.id, sec.id),
+                None => m1.id.clone(),
+            };
+
+            if is_anim_gif {
+                let frames = crate::gif_upscale::decode_gif_frames(&src)?;
+                let total = frames.len();
+                let first_t = apply_crop_and_transform(frames[0].0.clone(), opts.crop.as_ref(), opts.rotate_deg, opts.flip_h, opts.flip_v);
+                let (orig_w, orig_h) = first_t.dimensions();
+                let (tw, th) = target_size(orig_w, orig_h, &opts);
+                check_size(tw, th)?;
+
+                let mut out_frames = Vec::with_capacity(total);
+                let mut last_img = first_t.clone();
+                for (fi, (f_rgba, delay)) in frames.into_iter().enumerate() {
+                    job.check_cancelled()?;
+                    let frame_orig = apply_crop_and_transform(f_rgba, opts.crop.as_ref(), opts.rotate_deg, opts.flip_h, opts.flip_v);
+                    let mut pre_rgba = if (opts.pre_scale - 1.0).abs() > 0.02 && opts.pre_scale >= 0.25 && opts.pre_scale < 1.0 {
+                        let sw = ((orig_w as f32 * opts.pre_scale).round() as u32).max(16);
+                        let sh = ((orig_h as f32 * opts.pre_scale).round() as u32).max(16);
+                        resize_linear(&frame_orig, sw, sh, &opts.resize_kernel)?
+                    } else {
+                        frame_orig.clone()
+                    };
+                    if opts.pre_denoise > 0.005 {
+                        pre_rgba = bilateral_denoise(&pre_rgba, opts.pre_denoise);
+                    }
+                    let frame_wd = job_wd.join(format!("f-{fi}"));
+                    std::fs::create_dir_all(&frame_wd)?;
+                    let label_msg = format!("Upscaling frame {}/{}", fi + 1, total);
+                    let raw_ai = run_ai_stage(
+                        &dir,
+                        gpu,
+                        &job,
+                        &pre_rgba,
+                        tw,
+                        th,
+                        &m1,
+                        m2.as_ref(),
+                        &opts,
+                        &frame_wd,
+                        &|p, _| {
+                            let overall = ((fi as f32 + p / 100.0) / total as f32) * 90.0;
+                            emit_progress(&app_handle, &job.id, overall, &label_msg);
+                        },
+                    )?;
+                    let finished = finish_pipeline(&raw_ai, &frame_orig, tw, th, &opts)?;
+                    let _ = std::fs::remove_dir_all(&frame_wd);
+                    last_img = finished.clone();
+                    out_frames.push((finished, delay));
+                }
+
+                let factor = tw as f32 / orig_w as f32;
+                let scale_label = if opts.mode != "custom" && (factor - factor.round()).abs() < 0.02 {
+                    format!("{}x", factor.round())
+                } else {
+                    format!("{tw}x{th}")
+                };
+                let filename = format_filename(&opts.name_template, &stem, &model_tag, &scale_label, tw, th, "gif");
+                let out_dir = resolve_out_dir(&app_handle, &src, &opts);
+                let out_path = reserve_output_path(&out_dir, &filename, &opts.overwrite_policy)?;
+                emit_progress(&app_handle, &job.id, 94.0, "Encoding Animated GIF");
+                let temp_out = job_wd.join("anim.gif");
+                crate::gif_upscale::encode_gif_frames(out_frames, &temp_out, 10)?;
+                if std::fs::rename(&temp_out, &out_path).is_err() {
+                    std::fs::copy(&temp_out, &out_path)?;
+                    let _ = std::fs::remove_file(&temp_out);
+                }
+                let out_size = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+                let ms = t0.elapsed().as_millis().max(1) as u64;
+                let mp_per_sec = ((tw as f64 * th as f64 * total as f64) / 1_000_000.0) / (ms as f64 / 1000.0);
+                let histogram = compute_histogram(&last_img);
+                outputs().guard().insert(out_path.clone());
+                emit_progress(&app_handle, &job.id, 100.0, "Done");
+
+                let done = Done {
+                    output: out_path.to_string_lossy().to_string(),
+                    token: register_path(&out_path),
+                    width: tw,
+                    height: th,
+                    out_size,
+                    ms,
+                    mp_per_sec,
+                    histogram,
+                };
+                let hist = HistoryRow {
+                    id: new_id(),
+                    src_path: src.to_string_lossy().to_string(),
+                    out_path: out_path.to_string_lossy().to_string(),
+                    src_name: src.file_name().and_then(|n| n.to_str()).unwrap_or("animation.gif").to_string(),
+                    src_w: orig_w,
+                    src_h: orig_h,
+                    out_w: tw,
+                    out_h: th,
+                    out_size,
+                    model: m1.id.clone(),
+                    second_model: m2.as_ref().map(|x| x.id.clone()),
+                    scale_label,
+                    format: "gif".into(),
+                    ms,
+                    mp_per_sec,
+                    opts_json: serde_json::to_string(&opts).unwrap_or_default(),
+                    created_at: now_ms(),
+                };
+                return Ok((done, None, hist));
+            }
+
+            let mut orig_rgba = open_upright(&src)?.to_rgba8();
+            orig_rgba = apply_crop_and_transform(orig_rgba, opts.crop.as_ref(), opts.rotate_deg, opts.flip_h, opts.flip_v);
             let (orig_w, orig_h) = orig_rgba.dimensions();
             let (tw, th) = target_size(orig_w, orig_h, &opts);
             check_size(tw, th)?;
@@ -822,7 +1009,6 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
             }
 
             job.check_cancelled()?;
-            let gpu = pick_gpu(&app_handle, chosen_gpu);
             let raw_ai = run_ai_stage(
                 &dir,
                 gpu,
@@ -847,41 +1033,30 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
             } else {
                 format!("{tw}x{th}")
             };
-            let ext = match opts.format.as_str() {
-                "jpg" | "jpeg" => "jpg",
-                "webp" => "webp",
-                "avif" => "avif",
-                "tiff" => "tiff",
-                "bmp" => "bmp",
-                _ => "png",
-            };
-            let stem_raw = opts
-                .name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| src.file_stem().and_then(|s| s.to_str()).unwrap_or("picture").to_string());
-            let stem = sanitize_filename_part(&stem_raw);
-            let model_tag = match &m2 {
-                Some(sec) => format!("{}+{}", m1.id, sec.id),
-                None => m1.id.clone(),
-            };
             let filename = format_filename(&opts.name_template, &stem, &model_tag, &scale_label, tw, th, ext);
             let out_dir = resolve_out_dir(&app_handle, &src, &opts);
             let out_path = reserve_output_path(&out_dir, &filename, &opts.overwrite_policy)?;
 
             emit_progress(&app_handle, &job.id, 94.0, "Encoding & Saving");
             let temp_out = job_wd.join(format!("final.{ext}"));
-            save_encoded(
-                &final_img,
-                &temp_out,
-                ext,
-                opts.quality,
-                opts.webp_lossless,
-                &opts.png_compression,
-                if opts.preserve_metadata { Some(src.as_path()) } else { None },
-            )?;
+            if ext == "gif" {
+                crate::gif_upscale::encode_gif_frames(
+                    vec![(final_img.clone(), image::Delay::from_numer_denom_ms(100, 1))],
+                    &temp_out,
+                    10,
+                )?;
+            } else {
+                save_encoded(
+                    &final_img,
+                    &temp_out,
+                    ext,
+                    opts.quality,
+                    opts.webp_lossless,
+                    &opts.png_compression,
+                    opts.png_16bit,
+                    if opts.preserve_metadata { Some(src.as_path()) } else { None },
+                )?;
+            }
 
             job.check_cancelled()?;
             if std::fs::rename(&temp_out, &out_path).is_err() {
@@ -902,9 +1077,10 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
             let out_size = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
             let ms = t0.elapsed().as_millis().max(1) as u64;
             let mp_per_sec = ((tw as f64 * th as f64) / 1_000_000.0) / (ms as f64 / 1000.0);
+            let histogram = compute_histogram(&final_img);
 
-            // Register a quick-view PNG if output format is AVIF/TIFF (WebView2 may not render TIFF natively)
-            let view_path = if matches!(ext, "tiff" | "bmp") {
+            // Register a quick-view PNG if output format is AVIF/TIFF/ICO/BMP
+            let view_path = if matches!(ext, "tiff" | "bmp" | "ico") {
                 let vp = job_wd.join("view-proxy.png");
                 save_fast_png(&final_img, &vp)?;
                 vp
@@ -923,6 +1099,7 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
                 out_size,
                 ms,
                 mp_per_sec,
+                histogram,
             };
 
             let cache = CachedResult {
@@ -957,7 +1134,7 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
                 created_at: now_ms(),
             };
 
-            Ok((done, cache, hist))
+            Ok((done, Some(cache), hist))
         })();
 
         if res.is_err() {
@@ -968,7 +1145,9 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
     .await
     .map_err(|e| AppError::Msg(e.to_string()))??;
 
-    store_cache(cache_entry);
+    if let Some(c) = cache_entry {
+        store_cache(c);
+    }
     let _ = insert_history(&state.db.guard(), &hist_row);
     Ok(done)
 }
@@ -980,6 +1159,7 @@ pub struct RefinishResult {
     pub width: u32,
     pub height: u32,
     pub ms: u64,
+    pub histogram: HistogramData,
 }
 
 #[tauri::command]
@@ -1002,6 +1182,7 @@ pub async fn upscale_refinish(key: String, opts: UpscaleOpts) -> AppResult<Refin
         let raw_ai = image::open(&raw_path)?.to_rgba8();
         let orig = image::open(&orig_path)?.to_rgba8();
         let finished = finish_pipeline(&raw_ai, &orig, tw, th, &opts)?;
+        let histogram = compute_histogram(&finished);
         let preview_path = wd.join(format!("refinish-{}.png", new_id()));
         save_fast_png(&finished, &preview_path)?;
         Ok(RefinishResult {
@@ -1009,6 +1190,7 @@ pub async fn upscale_refinish(key: String, opts: UpscaleOpts) -> AppResult<Refin
             width: tw,
             height: th,
             ms: t0.elapsed().as_millis() as u64,
+            histogram,
         })
     })
     .await
@@ -1038,12 +1220,14 @@ pub async fn upscale_resave(state: State<'_, AppState>, key: String, opts: Upsca
         let raw_ai = image::open(&raw_path)?.to_rgba8();
         let orig = image::open(&orig_path)?.to_rgba8();
         let finished = finish_pipeline(&raw_ai, &orig, tw, th, &opts_for_block)?;
+        let histogram = compute_histogram(&finished);
         let ext = match opts_for_block.format.as_str() {
             "jpg" | "jpeg" => "jpg",
             "webp" => "webp",
             "avif" => "avif",
             "tiff" => "tiff",
             "bmp" => "bmp",
+            "ico" => "ico",
             _ => "png",
         };
         let target = out_path.with_extension(ext);
@@ -1054,12 +1238,13 @@ pub async fn upscale_resave(state: State<'_, AppState>, key: String, opts: Upsca
             opts_for_block.quality,
             opts_for_block.webp_lossless,
             &opts_for_block.png_compression,
+            opts_for_block.png_16bit,
             if opts_for_block.preserve_metadata { Some(src_path.as_path()) } else { None },
         )?;
         let out_size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
         let ms = t0.elapsed().as_millis().max(1) as u64;
         let mp_per_sec = ((tw as f64 * th as f64) / 1_000_000.0) / (ms as f64 / 1000.0);
-        let view_path = if matches!(ext, "tiff" | "bmp") {
+        let view_path = if matches!(ext, "tiff" | "bmp" | "ico") {
             let vp = wd.join(format!("resave-view-{}.png", new_id()));
             save_fast_png(&finished, &vp)?;
             vp
@@ -1075,6 +1260,7 @@ pub async fn upscale_resave(state: State<'_, AppState>, key: String, opts: Upsca
             out_size,
             ms,
             mp_per_sec,
+            histogram,
         })
     })
     .await
@@ -1097,6 +1283,7 @@ pub async fn upscale_diff(key: String, before_path: String, after_path: String) 
         let before = open_upright(Path::new(&before_path))?.to_rgba8();
         let after = open_upright(Path::new(&after_path))?.to_rgba8();
         let heatmap = diff_heatmap(&before, &after);
+        let histogram = compute_histogram(&heatmap);
         let dir = wd_opt.unwrap_or_else(|| std::env::temp_dir().join("magick-upscaler-work"));
         std::fs::create_dir_all(&dir)?;
         let out = dir.join(format!("diff-{}.png", new_id()));
@@ -1106,6 +1293,7 @@ pub async fn upscale_diff(key: String, before_path: String, after_path: String) 
             width: heatmap.width(),
             height: heatmap.height(),
             ms: t0.elapsed().as_millis() as u64,
+            histogram,
         })
     })
     .await
@@ -1550,12 +1738,59 @@ mod tests {
         assert_eq!(out_alpha.get_pixel(0, 0)[3], 0, "corner must stay transparent");
         assert!(out_alpha.get_pixel(192, 192)[3] > 200, "center must stay opaque");
 
-        // 6. Multi-format exports (PNG, JPG, WebP, AVIF, TIFF)
-        for (fmt, wl) in [("png", false), ("jpg", false), ("webp", false), ("webp", true), ("avif", false), ("tiff", false)] {
-            let p = wd.join(format!("export-{wl}.{fmt}"));
-            save_encoded(&out_nomos, &p, fmt, 90, wl, "fast", None).unwrap();
+        // 6. Multi-format exports (PNG, 16-bit PNG, JPG, WebP, AVIF, TIFF, ICO)
+        for (fmt, wl, b16) in [
+            ("png", false, false),
+            ("png", false, true),
+            ("jpg", false, false),
+            ("webp", false, false),
+            ("webp", true, false),
+            ("avif", false, false),
+            ("tiff", false, false),
+            ("ico", false, false),
+        ] {
+            let p = wd.join(format!("export-{wl}-{b16}.{fmt}"));
+            save_encoded(&out_nomos, &p, fmt, 90, wl, "fast", b16, None).unwrap();
             assert!(p.is_file() && std::fs::metadata(&p).unwrap().len() > 100, "missing/empty {fmt}");
         }
+
+        // 7. Cropped + rotated AI upscale + histogram
+        let cropped = apply_crop_and_transform(
+            opaque.clone(),
+            Some(&CropRect { x: 0.25, y: 0.25, w: 0.5, h: 0.5 }),
+            90,
+            false,
+            false,
+        );
+        assert_eq!(cropped.dimensions(), (48, 64));
+        let out_crop = run_ai_stage(&ed, 0, &job, &cropped, 192, 256, &m_nomos, None, &opts, &wd, &|_, _| {}).unwrap();
+        assert_eq!(out_crop.dimensions(), (192, 256));
+        let hist = compute_histogram(&out_crop);
+        assert_eq!(hist.luma.iter().sum::<u32>(), 192 * 256);
+
+        // 8. Animated GIF AI upscale
+        let gif_in = wd.join("anim-in.gif");
+        let gif_out = wd.join("anim-out.gif");
+        let f1 = RgbaImage::from_pixel(32, 32, image::Rgba([200, 60, 120, 255]));
+        let f2 = RgbaImage::from_pixel(32, 32, image::Rgba([60, 140, 240, 255]));
+        crate::gif_upscale::encode_gif_frames(
+            vec![
+                (f1, image::Delay::from_numer_denom_ms(100, 1)),
+                (f2, image::Delay::from_numer_denom_ms(100, 1)),
+            ],
+            &gif_in,
+            10,
+        )
+        .unwrap();
+        let decoded = crate::gif_upscale::decode_gif_frames(&gif_in).unwrap();
+        let mut upscaled_frames = Vec::new();
+        for (fr, delay) in decoded {
+            let up = run_ai_stage(&ed, 0, &job, &fr, 128, 128, &m_2x, None, &opts, &wd, &|_, _| {}).unwrap();
+            let fin = finish_pipeline(&up, &fr, 128, 128, &opts).unwrap();
+            upscaled_frames.push((fin, delay));
+        }
+        crate::gif_upscale::encode_gif_frames(upscaled_frames, &gif_out, 10).unwrap();
+        assert_eq!(crate::gif_upscale::probe_gif_frames(&gif_out), 2);
 
         let _ = std::fs::remove_dir_all(&wd);
     }

@@ -27,21 +27,38 @@ export function formatDuration(ms: number): string {
   return `${m}m ${rem}s`;
 }
 
-export function computeTargetSize(w: number, h: number, o: { mode: string; scale: number; width: number | null; height: number | null; fitMode: string }): [number, number] {
+export function computeTargetSize(
+  w: number,
+  h: number,
+  o: {
+    mode: string;
+    scale: number;
+    width: number | null;
+    height: number | null;
+    fitMode: string;
+    crop?: { w: number; h: number } | null;
+    rotateDeg?: number;
+  },
+): [number, number] {
+  let cw = o.crop ? Math.max(4, Math.round(w * o.crop.w)) : w;
+  let ch = o.crop ? Math.max(4, Math.round(h * o.crop.h)) : h;
+  if ((o.rotateDeg ?? 0) % 180 === 90) {
+    [cw, ch] = [ch, cw];
+  }
   if (o.mode !== "custom") {
     const s = Number(o.mode) || o.scale || 4;
-    return [Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s))];
+    return [Math.max(1, Math.round(cw * s)), Math.max(1, Math.round(ch * s))];
   }
   const tw = o.width || 0;
   const th = o.height || 0;
   if (tw && th) {
     if (o.fitMode === "cover" || o.fitMode === "stretch") return [tw, th];
-    const f = Math.min(tw / w, th / h);
-    return [Math.max(1, Math.round(w * f)), Math.max(1, Math.round(h * f))];
+    const f = Math.min(tw / cw, th / ch);
+    return [Math.max(1, Math.round(cw * f)), Math.max(1, Math.round(ch * f))];
   }
-  if (tw) return [tw, Math.max(1, Math.round((h * tw) / w))];
-  if (th) return [Math.max(1, Math.round((w * th) / h)), th];
-  return [w * 4, h * 4];
+  if (tw) return [tw, Math.max(1, Math.round((ch * tw) / cw))];
+  if (th) return [Math.max(1, Math.round((cw * th) / ch)), th];
+  return [cw * 4, ch * 4];
 }
 
 export function previewFilename(template: string, name: string, model: string, scaleLabel: string, w: number, h: number, ext: string): string {

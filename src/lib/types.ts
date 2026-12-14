@@ -32,10 +32,44 @@ export interface EngineInfo {
   outDir: string;
 }
 
+export interface CropRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface HistogramData {
+  r: number[];
+  g: number[];
+  b: number[];
+  luma: number[];
+}
+
+export interface ImageAnalysis {
+  contentKind: string;
+  sharpnessScore: number;
+  noiseScore: number;
+  jpegBlockiness: number;
+  flatnessRatio: number;
+  pixelArtScore: number;
+  hasAlpha: boolean;
+  recommendedModel: string;
+  recommendedSecondModel: string | null;
+  recommendedModelMix: number;
+  recommendedPreDenoise: number;
+  recommendedColorPreserve: number;
+  recommendedSharpen: number;
+  recommendedClarity: number;
+  recommendedGrain: number;
+  recommendedKernel: ResizeKernel;
+  summary: string;
+}
+
 export type ScaleMode = "1.5" | "2" | "3" | "4" | "6" | "8" | "custom";
 export type FitMode = "contain" | "cover" | "stretch";
 export type ResizeKernel = "lanczos3" | "mitchell" | "catmullrom" | "bilinear" | "nearest";
-export type ExportFormat = "png" | "jpg" | "webp" | "avif" | "tiff" | "bmp";
+export type ExportFormat = "png" | "jpg" | "webp" | "avif" | "tiff" | "gif" | "ico";
 export type OutMode = "custom" | "same_folder" | "subfolder";
 export type OverwritePolicy = "rename" | "skip" | "overwrite";
 
@@ -53,10 +87,16 @@ export interface UpscaleOpts {
   tileSize: number;
   threads: string;
 
+  crop: CropRect | null;
+  rotateDeg: 0 | 90 | 180 | 270;
+  flipH: boolean;
+  flipV: boolean;
   preScale: number;
   preDenoise: number;
   alphaBleed: boolean;
   alphaMode: "ai" | "lanczos";
+  autoMatch: boolean;
+  preserveAnimation: boolean;
 
   strength: number;
   colorPreserve: number;
@@ -65,9 +105,12 @@ export interface UpscaleOpts {
   sharpenThreshold: number;
   clarity: number;
   postDenoise: number;
+  defringe: number;
   grain: number;
   exposure: number;
   contrast: number;
+  shadows: number;
+  highlights: number;
   vibrance: number;
   warmth: number;
   resizeKernel: ResizeKernel;
@@ -76,6 +119,7 @@ export interface UpscaleOpts {
   quality: number;
   webpLossless: boolean;
   pngCompression: "fast" | "balanced" | "max";
+  png16bit: boolean;
   outMode: OutMode;
   outDir: string | null;
   subfolderName: string;
@@ -96,6 +140,7 @@ export interface PickedImage {
   height: number;
   size: number;
   hasAlpha: boolean;
+  frameCount: number;
   baseDir?: string | null;
 }
 
@@ -107,6 +152,7 @@ export interface UpscaleDone {
   outSize: number;
   ms: number;
   mpPerSec: number;
+  histogram?: HistogramData;
 }
 
 export interface RefinishResult {
@@ -114,6 +160,7 @@ export interface RefinishResult {
   width: number;
   height: number;
   ms: number;
+  histogram?: HistogramData;
 }
 
 export interface PreviewItem {
@@ -182,10 +229,16 @@ export const DEFAULT_OPTS: UpscaleOpts = {
   tileSize: 0,
   threads: "1:2:2",
 
+  crop: null,
+  rotateDeg: 0,
+  flipH: false,
+  flipV: false,
   preScale: 1.0,
   preDenoise: 0.0,
   alphaBleed: true,
   alphaMode: "lanczos",
+  autoMatch: false,
+  preserveAnimation: true,
 
   strength: 1.0,
   colorPreserve: 0.35,
@@ -194,9 +247,12 @@ export const DEFAULT_OPTS: UpscaleOpts = {
   sharpenThreshold: 2,
   clarity: 0.0,
   postDenoise: 0.0,
+  defringe: 0.0,
   grain: 0.0,
   exposure: 0.0,
   contrast: 0.0,
+  shadows: 0.0,
+  highlights: 0.0,
   vibrance: 0.0,
   warmth: 0.0,
   resizeKernel: "lanczos3",
@@ -205,6 +261,7 @@ export const DEFAULT_OPTS: UpscaleOpts = {
   quality: 94,
   webpLossless: false,
   pngCompression: "fast",
+  png16bit: false,
   outMode: "custom",
   outDir: null,
   subfolderName: "Upscaled",
