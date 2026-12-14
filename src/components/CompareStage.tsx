@@ -385,24 +385,33 @@ export function CompareStage({
     }
     if (aspectRatio && d.kind !== "move") {
       const imgRatio = Math.max(0.1, w / Math.max(1, h));
-      nh = Math.min(1 - ny, (nw * imgRatio) / aspectRatio);
+      nh = (nw * imgRatio) / aspectRatio;
+      if (d.kind === "nw" || d.kind === "ne") {
+        const bottom = o.y + o.h;
+        ny = Math.max(0, bottom - nh);
+        nh = Math.min(nh, bottom);
+      } else {
+        nh = Math.min(1 - ny, nh);
+      }
     }
     onChangeCrop({ x: nx, y: ny, w: nw, h: nh });
   };
 
   const updateLoupe = (e: React.PointerEvent) => {
-    if (!loupeOn || cropMode || mode === "arena") {
+    if (!loupeOn || cropMode || maskMode || mode === "arena") {
       if (loupePos) setLoupePos(null);
       return;
     }
     const stageRect = boxRef.current?.getBoundingClientRect();
     const frame = (e.currentTarget as HTMLElement).querySelector(".cmp-frame")?.getBoundingClientRect();
     if (!stageRect || !frame) return;
+    const rx = Math.max(0, Math.min(1, (e.clientX - (frame.left + frame.width / 2) - zp.x) / (Math.max(1, fit.w) * zp.zoom) + 0.5));
+    const ry = Math.max(0, Math.min(1, (e.clientY - (frame.top + frame.height / 2) - zp.y) / (Math.max(1, fit.h) * zp.zoom) + 0.5));
     setLoupePos({
       x: e.clientX - stageRect.left,
       y: e.clientY - stageRect.top,
-      rx: Math.max(0, Math.min(1, (e.clientX - frame.left) / frame.width)),
-      ry: Math.max(0, Math.min(1, (e.clientY - frame.top) / frame.height)),
+      rx,
+      ry,
     });
   };
 

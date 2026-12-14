@@ -44,7 +44,7 @@ import {
   type QueueJob,
 } from "../store/queue";
 import { useOpts } from "../store/settings";
-import { contextMenu, toast, toastError } from "../store/ui";
+import { askConfirm, contextMenu, toast, toastError } from "../store/ui";
 
 const ARENA_DEFAULT = ["4xNomos8kSC", "ultrasharp-4x", "remacri-4x", "4xHFA2k", "upscayl-lite-4x"];
 
@@ -536,6 +536,23 @@ export function Studio({
               onClick={() => useQueue.setState((s) => ({ jobs: s.jobs.filter((j) => j.status !== "done") }))}
             >
               Clear done
+            </button>
+            <button
+              className="link-btn"
+              disabled={busy || !jobs.length}
+              onClick={async () => {
+                if (jobs.length > 1) {
+                  const ok = await askConfirm({
+                    title: "Clear all items from queue?",
+                    body: `Remove all ${jobs.length} pictures from the Studio queue? Files on disk are not affected.`,
+                    confirm: "Clear Queue",
+                  });
+                  if (!ok) return;
+                }
+                useQueue.setState({ jobs: [], selected: null, lastSummary: null });
+              }}
+            >
+              Clear all
             </button>
           </div>
 

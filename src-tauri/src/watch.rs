@@ -62,7 +62,7 @@ pub async fn watch_configure(app: AppHandle, enabled: bool, folder: Option<Strin
             return;
         }
         for p in ev.paths {
-            if !p.is_file() || !is_supported_img(&p) {
+            if !p.is_file() || !is_supported_img(&p) || crate::upscale::is_tracked_output(&p) {
                 continue;
             }
             {

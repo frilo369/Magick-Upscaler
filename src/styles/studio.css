@@ -50,6 +50,13 @@
   gap: 12px;
   padding: 12px;
 }
+@media (max-width: 1180px) {
+  .studio-grid {
+    grid-template-columns: 204px minmax(0, 1fr) 276px;
+    gap: 8px;
+    padding: 8px;
+  }
+}
 
 /* Queue pane */
 .queue-pane {

@@ -317,6 +317,7 @@ pub async fn models_list(app: AppHandle, state: State<'_, AppState>) -> AppResul
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn models_import(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -337,7 +338,7 @@ pub async fn models_import(
         return fail("Please enter a model name.");
     }
     let scale = match native_scale {
-        2 | 3 | 4 => native_scale,
+        2..=4 => native_scale,
         _ => 4,
     };
     let id = format!("custom-{}", new_id().split('-').next().unwrap_or("m"));

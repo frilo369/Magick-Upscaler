@@ -271,11 +271,19 @@ async function main() {
     await page.waitForSelector(".swatch-mini");
     assert(await hasText(page, ".settings-box", "Minimize to System Tray on Close"), "Tray toggle missing in Settings");
     assert(await hasText(page, ".settings-box", "Ctrl+Alt+U"), "Global hotkey toggle missing in Settings");
-    assert(await hasText(page, ".settings-box", "v3.1.0"), "v3.1.0 label missing in Settings");
+    assert(await hasText(page, ".settings-box", "v3.2.0"), "v3.2.0 label missing in Settings");
     await page.screenshot({ path: path.join(SHOTS, "v3-03-settings.png") });
 
+    // 8. Verify responsive compact viewport (960x620 minWindowSize) without horizontal overflow
+    await clickByText(page, ".nav-item", "Studio");
+    await page.setViewport({ width: 960, height: 620 });
+    await page.waitForSelector(".studio-grid");
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert(overflow <= 2, `Expected zero horizontal overflow at 960x620, got ${overflow}px`);
+    await page.screenshot({ path: path.join(SHOTS, "v3-04-compact-960.png") });
+
     assert.equal(errors.length, 0, `UI errors observed:\n${errors.join("\n")}`);
-    console.log("v3.1.0 UI verification passed with 0 errors.");
+    console.log("v3.2.0 UI verification passed with 0 errors.");
   } finally {
     if (browser) await browser.close();
     server.close();

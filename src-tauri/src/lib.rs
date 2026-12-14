@@ -18,6 +18,26 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State, WindowEvent};
 
+fn percent_decode_utf8(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 struct PendingPaths(Mutex<Vec<String>>);
 
 fn extract_arg_paths<I: Iterator<Item = String>>(args: I) -> Vec<String> {
@@ -60,17 +80,19 @@ pub fn run() {
                 return protocol::respond(&req, 403, "text/plain", b"Forbidden".to_vec(), false);
             }
             let uri_path = req.uri().path();
-            if let Some(token) = uri_path.strip_prefix("/img/") {
-                if let Some(file_path) = upscale::lookup_token(token) {
+            if let Some(raw_token) = uri_path.strip_prefix("/img/") {
+                let token = percent_decode_utf8(raw_token);
+                if let Some(file_path) = upscale::lookup_token(&token) {
                     if let Ok(bytes) = std::fs::read(&file_path) {
                         let mime = mime_guess::from_path(&file_path).first_or_octet_stream().to_string();
                         return protocol::respond(&req, 200, &mime, bytes, true);
                     }
                 }
-            } else if let Some(name) = uri_path.strip_prefix("/wallpaper/") {
-                if state::safe_name(name) {
+            } else if let Some(raw_name) = uri_path.strip_prefix("/wallpaper/") {
+                let name = percent_decode_utf8(raw_name);
+                if state::safe_name(&name) {
                     let app = ctx.app_handle();
-                    let file_path = app.state::<AppState>().paths.wallpapers_dir.join(name);
+                    let file_path = app.state::<AppState>().paths.wallpapers_dir.join(&name);
                     if let Ok(bytes) = std::fs::read(&file_path) {
                         let mime = mime_guess::from_path(&file_path).first_or_octet_stream().to_string();
                         return protocol::respond(&req, 200, &mime, bytes, true);

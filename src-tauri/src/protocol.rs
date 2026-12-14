@@ -10,7 +10,7 @@ fn trusted_origin(origin: &str) -> bool {
 pub fn request_allowed(label: &str, request: &Request<Vec<u8>>) -> bool {
     label == "main"
         && matches!(*request.method(), Method::GET | Method::HEAD)
-        && request.headers().get("Origin").map_or(true, |origin| origin.to_str().is_ok_and(trusted_origin))
+        && request.headers().get("Origin").is_none_or(|origin| origin.to_str().is_ok_and(trusted_origin))
 }
 
 pub fn respond(request: &Request<Vec<u8>>, status: u16, mime: &str, body: Vec<u8>, cache: bool) -> Response<Vec<u8>> {

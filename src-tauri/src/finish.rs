@@ -207,9 +207,9 @@ pub fn bleed_alpha_edges(img: &mut RgbaImage, iterations: u32) {
                             }
                         }
                     }
-                    if cnt > 0 {
+                    if let Some(avg_r) = r.checked_div(cnt) {
                         let ri = x * 4;
-                        dst_row[ri] = (r / cnt) as u8;
+                        dst_row[ri] = avg_r as u8;
                         dst_row[ri + 1] = (g / cnt) as u8;
                         dst_row[ri + 2] = (b / cnt) as u8;
                         dst_m[x] = 1;
@@ -417,15 +417,26 @@ pub fn blend_linear(a: &RgbaImage, b: &RgbaImage, weight_b: f32) -> RgbaImage {
     if wb <= 0.001 {
         return a.clone();
     }
-    if wb >= 0.999 {
+    if wb >= 0.999 && a.dimensions() == b.dimensions() {
         return b.clone();
+    }
+    let b_aligned = if a.dimensions() == b.dimensions() {
+        std::borrow::Cow::Borrowed(b)
+    } else {
+        match resize_linear(b, a.width(), a.height(), "bilinear") {
+            Ok(resized) => std::borrow::Cow::Owned(resized),
+            Err(_) => return a.clone(),
+        }
+    };
+    if wb >= 0.999 {
+        return b_aligned.into_owned();
     }
     let wa = 1.0 - wb;
     let lut = srgb_to_lin_f32_lut();
     let mut out = vec![0u8; a.as_raw().len()];
     out.par_chunks_mut(4)
         .zip(a.as_raw().par_chunks_exact(4))
-        .zip(b.as_raw().par_chunks_exact(4))
+        .zip(b_aligned.as_raw().par_chunks_exact(4))
         .for_each(|((dst, pa), pb)| {
             for c in 0..3 {
                 let l = lut[pa[c] as usize] * wa + lut[pb[c] as usize] * wb;
@@ -1047,7 +1058,9 @@ fn encode_image_bytes(
         "avif" => {
             let pixels: Vec<rgb::RGBA8> = img
                 .as_raw()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|p| rgb::RGBA8::new(p[0], p[1], p[2], p[3]))
                 .collect();
             let res = ravif::Encoder::new()
@@ -1251,8 +1264,7 @@ mod tests {
     fn srgb_linear_roundtrip_accuracy() {
         let to_lin = srgb_to_lin_u16_lut();
         let to_srgb = lin_u16_to_srgb_lut();
-        for v in 0..=255usize {
-            let lin = to_lin[v];
+        for (v, &lin) in to_lin.iter().enumerate() {
             let back = to_srgb[lin as usize];
             assert!((back as i32 - v as i32).abs() <= 1, "mismatch at {v}: got {back}");
         }
@@ -1353,7 +1365,7 @@ mod tests {
 
         // Max file size cap test on noisy 256x256 JPG
         let noisy = RgbaImage::from_fn(256, 256, |x, y| {
-            Rgba([((x * 13 ^ y * 7) % 255) as u8, ((x * 5 + y * 19) % 255) as u8, ((x ^ y * 11) % 255) as u8, 255])
+            Rgba([(((x * 13) ^ (y * 7)) % 255) as u8, ((x * 5 + y * 19) % 255) as u8, ((x ^ (y * 11)) % 255) as u8, 255])
         });
         let wd = std::env::temp_dir().join(format!("magick-cap-test-{}", crate::db::new_id()));
         std::fs::create_dir_all(&wd).unwrap();

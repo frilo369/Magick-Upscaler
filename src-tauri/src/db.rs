@@ -421,6 +421,24 @@ pub fn delete_history_by_out_path(conn: &Connection, out_path: &str) -> AppResul
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn update_history_by_out_path(
+    conn: &Connection,
+    old_out_path: &str,
+    new_out_path: &str,
+    out_w: u32,
+    out_h: u32,
+    out_size: u64,
+    format: &str,
+    opts_json: &str,
+) -> AppResult<()> {
+    conn.execute(
+        "UPDATE history SET out_path = ?1, out_w = ?2, out_h = ?3, out_size = ?4, format = ?5, opts_json = ?6 WHERE out_path = ?7",
+        params![new_out_path, out_w, out_h, out_size as i64, format, opts_json, old_out_path],
+    )?;
+    Ok(())
+}
+
 pub fn delete_history(conn: &Connection, id: &str) -> AppResult<()> {
     conn.execute("DELETE FROM history WHERE id = ?1", params![id])?;
     Ok(())

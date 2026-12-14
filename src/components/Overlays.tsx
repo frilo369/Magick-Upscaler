@@ -21,6 +21,18 @@ export function Overlays() {
     };
   }, [menu]);
 
+  useEffect(() => {
+    if (!confirmState) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        confirmState.resolve(false);
+        useUI.setState({ confirmState: null });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmState]);
+
   return (
     <>
       {menu && (

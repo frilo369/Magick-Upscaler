@@ -52,7 +52,7 @@ pub fn encode_gif_frames(frames: Vec<(RgbaImage, Delay)>, path: &Path, speed: i3
         .into_iter()
         .map(|(img, delay)| Frame::from_parts(img, 0, 0, delay))
         .collect();
-    enc.encode_frames(wrapped.into_iter())
+    enc.encode_frames(wrapped)
         .map_err(|e| AppError::Msg(format!("GIF encoding error: {e}")))?;
     Ok(())
 }

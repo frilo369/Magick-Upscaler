@@ -36,9 +36,30 @@ pub fn lookup_token(token: &str) -> Option<PathBuf> {
     registry().guard().get(token).cloned()
 }
 
-fn outputs() -> &'static Mutex<HashSet<PathBuf>> {
-    static O: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+fn norm_path_key(p: &Path) -> String {
+    let abs = if let Ok(c) = std::fs::canonicalize(p) {
+        c
+    } else if let (Some(parent), Some(name)) = (p.parent(), p.file_name()) {
+        std::fs::canonicalize(parent)
+            .map(|cp| cp.join(name))
+            .unwrap_or_else(|_| p.to_path_buf())
+    } else {
+        p.to_path_buf()
+    };
+    crate::engine::plain_path(abs).to_string_lossy().to_ascii_lowercase()
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    norm_path_key(a) == norm_path_key(b)
+}
+
+fn outputs() -> &'static Mutex<HashSet<String>> {
+    static O: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     O.get_or_init(Default::default)
+}
+
+pub fn is_tracked_output(p: &Path) -> bool {
+    outputs().guard().contains(&norm_path_key(p))
 }
 
 struct CachedResult {
@@ -53,8 +74,10 @@ struct CachedResult {
     work_dir: PathBuf,
 }
 
-fn cache_map() -> &'static Mutex<(VecDeque<String>, HashMap<String, CachedResult>)> {
-    static C: OnceLock<Mutex<(VecDeque<String>, HashMap<String, CachedResult>)>> = OnceLock::new();
+type CacheStore = (VecDeque<String>, HashMap<String, CachedResult>);
+
+fn cache_map() -> &'static Mutex<CacheStore> {
+    static C: OnceLock<Mutex<CacheStore>> = OnceLock::new();
     C.get_or_init(|| Mutex::new((VecDeque::new(), HashMap::new())))
 }
 
@@ -379,13 +402,14 @@ fn resolve_out_dir(app: &AppHandle, src: &Path, o: &UpscaleOpts) -> PathBuf {
     base
 }
 
-fn reserve_output_path(dir: &Path, filename: &str, policy: &str) -> AppResult<PathBuf> {
+fn reserve_output_path(dir: &Path, filename: &str, policy: &str, src: &Path) -> AppResult<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let candidate = dir.join(filename);
-    if !candidate.exists() || policy == "overwrite" {
+    let collides_src = same_path(&candidate, src);
+    if !collides_src && (!candidate.exists() || policy == "overwrite") {
         return Ok(candidate);
     }
-    if policy == "skip" {
+    if !collides_src && policy == "skip" {
         return fail(format!("Skipped: “{filename}” already exists."));
     }
     let p = Path::new(filename);
@@ -393,7 +417,7 @@ fn reserve_output_path(dir: &Path, filename: &str, policy: &str) -> AppResult<Pa
     let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("png");
     for idx in 1..10_000 {
         let next = dir.join(format!("{stem} ({idx}).{ext}"));
-        if !next.exists() {
+        if !same_path(&next, src) && !next.exists() {
             return Ok(next);
         }
     }
@@ -985,12 +1009,17 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
                 };
                 let filename = format_filename(&opts.name_template, &stem, &model_tag, &scale_label, tw, th, "gif");
                 let out_dir = resolve_out_dir(&app_handle, &src, &opts);
-                let out_path = reserve_output_path(&out_dir, &filename, &opts.overwrite_policy)?;
+                let out_path = reserve_output_path(&out_dir, &filename, &opts.overwrite_policy, &src)?;
                 emit_progress(&app_handle, &job.id, 94.0, "Encoding Animated GIF");
                 let temp_out = job_wd.join("anim.gif");
                 crate::gif_upscale::encode_gif_frames(out_frames, &temp_out, 10)?;
+                let out_key = norm_path_key(&out_path);
+                outputs().guard().insert(out_key.clone());
                 if std::fs::rename(&temp_out, &out_path).is_err() {
-                    std::fs::copy(&temp_out, &out_path)?;
+                    if let Err(e) = std::fs::copy(&temp_out, &out_path) {
+                        outputs().guard().remove(&out_key);
+                        return Err(e.into());
+                    }
                     let _ = std::fs::remove_file(&temp_out);
                 }
                 let out_size = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
@@ -1001,7 +1030,6 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
                 let metrics = compute_quality_metrics(&orig_ref, &last_img);
                 let orig_first_path = job_wd.join("gif-orig.png");
                 save_fast_png(&first_t, &orig_first_path)?;
-                outputs().guard().insert(out_path.clone());
                 emit_progress(&app_handle, &job.id, 100.0, "Done");
 
                 let done = Done {
@@ -1082,7 +1110,7 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
             };
             let filename = format_filename(&opts.name_template, &stem, &model_tag, &scale_label, tw, th, ext);
             let out_dir = resolve_out_dir(&app_handle, &src, &opts);
-            let out_path = reserve_output_path(&out_dir, &filename, &opts.overwrite_policy)?;
+            let out_path = reserve_output_path(&out_dir, &filename, &opts.overwrite_policy, &src)?;
 
             emit_progress(&app_handle, &job.id, 94.0, "Encoding & Saving");
             let temp_out = job_wd.join(format!("final.{ext}"));
@@ -1107,11 +1135,17 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
             }
 
             job.check_cancelled()?;
+            let out_key = norm_path_key(&out_path);
+            outputs().guard().insert(out_key.clone());
             if std::fs::rename(&temp_out, &out_path).is_err() {
-                std::fs::copy(&temp_out, &out_path)?;
+                if let Err(e) = std::fs::copy(&temp_out, &out_path) {
+                    outputs().guard().remove(&out_key);
+                    return Err(e.into());
+                }
                 let _ = std::fs::remove_file(&temp_out);
             }
             if let Err(e) = job.check_cancelled() {
+                outputs().guard().remove(&out_key);
                 let _ = std::fs::remove_file(&out_path);
                 return Err(e);
             }
@@ -1138,7 +1172,6 @@ pub async fn upscale_run(app: AppHandle, state: State<'_, AppState>, id: String,
                 out_path.clone()
             };
 
-            outputs().guard().insert(out_path.clone());
             emit_progress(&app_handle, &job.id, 100.0, "Done");
 
             let done = Done {
@@ -1268,7 +1301,19 @@ pub async fn upscale_resave(state: State<'_, AppState>, key: String, opts: Upsca
             entry.work_dir.clone(),
         )
     };
+    let old_out_str = out_path.to_string_lossy().to_string();
     let opts_for_block = opts.clone();
+    let res_ext = match opts_for_block.format.as_str() {
+        "jpg" | "jpeg" => "jpg",
+        "webp" => "webp",
+        "avif" => "avif",
+        "tiff" => "tiff",
+        "bmp" => "bmp",
+        "gif" => "gif",
+        "ico" => "ico",
+        _ => "png",
+    }
+    .to_string();
     let done = tauri::async_runtime::spawn_blocking(move || {
         let t0 = Instant::now();
         let (tw, th) = target_size(src_w, src_h, &opts_for_block);
@@ -1290,6 +1335,16 @@ pub async fn upscale_resave(state: State<'_, AppState>, key: String, opts: Upsca
             _ => "png",
         };
         let target = out_path.with_extension(ext);
+        let target = if same_path(&target, &src_path) {
+            reserve_output_path(
+                target.parent().unwrap_or(&wd),
+                target.file_name().and_then(|s| s.to_str()).unwrap_or("picture.png"),
+                "rename",
+                &src_path,
+            )?
+        } else {
+            target
+        };
         let tmp_out = wd.join(format!("resave-tmp-{}.{ext}", new_id()));
         if ext == "gif" {
             crate::gif_upscale::encode_gif_frames(
@@ -1310,8 +1365,13 @@ pub async fn upscale_resave(state: State<'_, AppState>, key: String, opts: Upsca
                 if opts_for_block.preserve_metadata { Some(src_path.as_path()) } else { None },
             )?;
         }
+        let target_key = norm_path_key(&target);
+        outputs().guard().insert(target_key.clone());
         if std::fs::rename(&tmp_out, &target).is_err() {
-            std::fs::copy(&tmp_out, &target)?;
+            if let Err(e) = std::fs::copy(&tmp_out, &target) {
+                outputs().guard().remove(&target_key);
+                return Err(e.into());
+            }
             let _ = std::fs::remove_file(&tmp_out);
         }
         let out_size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
@@ -1324,7 +1384,6 @@ pub async fn upscale_resave(state: State<'_, AppState>, key: String, opts: Upsca
         } else {
             target.clone()
         };
-        outputs().guard().insert(target.clone());
         Ok::<Done, AppError>(Done {
             output: target.to_string_lossy().to_string(),
             token: register_path(&view_path),
@@ -1341,12 +1400,22 @@ pub async fn upscale_resave(state: State<'_, AppState>, key: String, opts: Upsca
     .await
     .map_err(|e| AppError::Msg(e.to_string()))??;
 
-    // Update cache entry output path & opts
+    // Update cache entry & history row
     if let Some(entry) = cache_map().guard().1.get_mut(&key) {
         entry.out_path = PathBuf::from(&done.output);
-        entry.opts = opts;
+        entry.opts = opts.clone();
     }
-    let _ = state;
+    let opts_json = serde_json::to_string(&opts).unwrap_or_default();
+    let _ = crate::db::update_history_by_out_path(
+        &state.db.guard(),
+        &old_out_str,
+        &done.output,
+        done.width,
+        done.height,
+        done.out_size,
+        &res_ext,
+        &opts_json,
+    );
     Ok(done)
 }
 
@@ -1433,7 +1502,8 @@ pub async fn upscale_cancel(id: String) -> AppResult<()> {
 #[tauri::command]
 pub async fn upscale_discard(state: State<'_, AppState>, path: String) -> AppResult<()> {
     let p = PathBuf::from(&path);
-    let in_session = outputs().guard().contains(&p);
+    let pk = norm_path_key(&p);
+    let in_session = outputs().guard().contains(&pk);
     let in_history = has_history_output(&state.db.guard(), &path).unwrap_or(false);
     if !in_session && !in_history {
         return fail("Only files created by Magick Upscaler can be reversed this way.");
@@ -1441,7 +1511,7 @@ pub async fn upscale_discard(state: State<'_, AppState>, path: String) -> AppRes
     if p.exists() {
         send_to_recycle_bin(&p)?;
     }
-    outputs().guard().remove(&p);
+    outputs().guard().remove(&pk);
     let _ = delete_history_by_out_path(&state.db.guard(), &path);
     Ok(())
 }
@@ -1933,11 +2003,13 @@ mod tests {
 
         // 6b. Sequential Chain (uniscale_restore -> 4xNomos8kSC) + Quality Metrics + Comparison Sheet
         let m_uni = ResolvedModel { id: "uniscale_restore".into(), dir: mdir.clone(), native_scale: 4 };
-        let mut seq_opts = UpscaleOpts::default();
-        seq_opts.model = "uniscale_restore".into();
-        seq_opts.second_model = Some("4xNomos8kSC".into());
-        seq_opts.chain_mode = "sequential".into();
-        seq_opts.chain_mid_scale = 1.0;
+        let mut seq_opts = UpscaleOpts {
+            model: "uniscale_restore".into(),
+            second_model: Some("4xNomos8kSC".into()),
+            chain_mode: "sequential".into(),
+            chain_mid_scale: 1.0,
+            ..Default::default()
+        };
         let out_seq = run_ai_stage(&ed, 0, &job, &opaque, 512, 384, &m_uni, Some(&m_nomos), &seq_opts, &wd, &|_, _| {}).unwrap();
         assert_eq!(out_seq.dimensions(), (512, 384));
         let orig_ref = resize_linear(&opaque, 512, 384, "lanczos3").unwrap();
@@ -1991,6 +2063,18 @@ mod tests {
         crate::gif_upscale::encode_gif_frames(upscaled_frames, &gif_out, 10).unwrap();
         assert_eq!(crate::gif_upscale::probe_gif_frames(&gif_out), 2);
 
+        let _ = std::fs::remove_dir_all(&wd);
+    }
+
+    #[test]
+    fn reserve_never_overwrites_source() {
+        let wd = std::env::temp_dir().join(format!("magick-reserve-{}", crate::db::new_id()));
+        std::fs::create_dir_all(&wd).unwrap();
+        let src = wd.join("photo.png");
+        std::fs::write(&src, b"orig").unwrap();
+        let chosen = reserve_output_path(&wd, "photo.png", "overwrite", &src).unwrap();
+        assert_ne!(norm_path_key(&chosen), norm_path_key(&src));
+        assert!(chosen.ends_with("photo (1).png"));
         let _ = std::fs::remove_dir_all(&wd);
     }
 }

@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Overlays } from "./components/Overlays";
 import { Shell } from "./components/Shell";
 import { useThemeVars } from "./components/Theme";
@@ -107,13 +108,15 @@ export function App() {
   }
 
   return (
-    <Shell engine={engine}>
-      {tab === "studio" && <Studio engine={engine} presets={presets} onReloadPresets={reloadPresets} />}
-      {tab === "models" && <Models models={engine?.models ?? []} onReload={reloadEngine} />}
-      {tab === "history" && <History />}
-      {tab === "settings" && <Settings engine={engine} onReloadEngine={reloadEngine} />}
-      <Overlays />
-    </Shell>
+    <ErrorBoundary>
+      <Shell engine={engine}>
+        {tab === "studio" && <Studio engine={engine} presets={presets} onReloadPresets={reloadPresets} />}
+        {tab === "models" && <Models models={engine?.models ?? []} onReload={reloadEngine} />}
+        {tab === "history" && <History />}
+        {tab === "settings" && <Settings engine={engine} onReloadEngine={reloadEngine} />}
+        <Overlays />
+      </Shell>
+    </ErrorBoundary>
   );
 }
 
