@@ -1,8 +1,10 @@
 {
   "name": "magick-upscaler",
-  "private": true,
+  "private": false,
   "version": "3.2.0",
-  "license": "UNLICENSED",
+  "license": "MIT",
+  "repository": "https://github.com/frilo369/Magick-Upscaler",
+  "homepage": "https://github.com/frilo369/Magick-Upscaler#readme",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -5,7 +5,8 @@ description = "Magick Upscaler - offline AI image upscaling studio with Frilover
 authors = ["FrYiLo"]
 edition = "2021"
 publish = false
-license = "LicenseRef-Proprietary"
+license = "MIT"
+repository = "https://github.com/frilo369/Magick-Upscaler"
 rust-version = "1.90"
 
 [lib]
