@@ -4,14 +4,14 @@
 
 # Magick Upscaler
 
-**Private, 100% offline Windows AI image upscaling studio powered by 14 local Vulkan models and linear-light DSP.**
+**Upscale images on Windows with 14 local AI models. Compare results, mask individual areas and export without uploading a photo.**
 
 [![Version](https://img.shields.io/badge/version-3.2.0-4f8cff?style=flat-square)](https://github.com/frilo369/Magick-Upscaler/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-1b2244?style=flat-square)](https://github.com/frilo369/Magick-Upscaler/releases/latest)
 [![Offline](https://img.shields.io/badge/100%25%20Offline-Zero%20Cloud%20%2F%20No%20Accounts-34d399?style=flat-square)](#why-magick-upscaler)
 [![License](https://img.shields.io/badge/license-MIT-8b5cf6?style=flat-square)](LICENSE)
 
-### [⬇ Download Windows Setup (`Magick Upscaler_3.2.0_x64-setup.exe`)](https://github.com/frilo369/Magick-Upscaler/releases/latest)
+### [⬇ Download Windows Setup (`Magick.Upscaler_3.2.0_x64-setup.exe`)](https://github.com/frilo369/Magick-Upscaler/releases/latest)
 
 </div>
 
@@ -23,7 +23,15 @@
 
 ## Why Magick Upscaler?
 
-Built with **Tauri 2 + Rust + React 19 + TypeScript** and styled in Friloverse's Cozy Night glass aesthetic, Magick Upscaler runs completely locally on your GPU — no subscriptions, no internet calls, and no quality compromises.
+The React and TypeScript editor sends jobs to a Rust backend through Tauri. The backend runs inference locally using NCNN and Vulkan.
+
+| What can go wrong? | How the app handles it |
+| --- | --- |
+| An export points to the original image | [Output path tests](src-tauri/src/upscale.rs#L2069-L2080) check that overwrite mode reserves a different name. |
+| A user cancels during inference | The [job manager](src-tauri/src/engine.rs#L176-L252) tracks each child process and stops it on cancellation. |
+| Multiple passes yield the wrong size | The [GPU integration test](src-tauri/src/upscale.rs#L1919) runs generated images through the models and checks the final dimensions and transparency. |
+
+## Editing and export
 
 - **14 Bundled Offline AI Models** — `4xNomos8kSC`, `ultrasharp-4x`, `remacri-4x`, `uniscale_restore`, `4x_NMKD-Siax_200k`, `4xLSDIRplusC`, `high-fidelity-4x`, `ultramix-balanced-4x`, `realesrgan-x4plus`, `4xHFA2k`, `digital-art-4x`, `realesrgan-x4plus-anime`, `upscayl-lite-4x`, and `realesr-animevideov3-x2`, plus custom NCNN `.param`/`.bin` import & live GPU benchmarking.
 - **2-Stage Sequential Chaining & Linear Blending** — Restore compression/blur first at `1×` or `2×` (e.g. `UniScale Restore → Nomos 8K`), blend dual models in linear light, or trigger Multi-Pass AI for `6×`–`8×` outputs.
@@ -86,7 +94,7 @@ Built with **Tauri 2 + Rust + React 19 + TypeScript** and styled in Friloverse's
 
 ```powershell
 # 1. Install JS dependencies
-corepack pnpm install
+corepack pnpm install --frozen-lockfile
 
 # 2. Run Vite + Tauri dev window
 corepack pnpm tauri dev

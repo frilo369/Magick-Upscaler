@@ -1,7 +1,7 @@
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter
 
-ROOT = Path(r"C:\FriloCode\Magick Upscaler")
+ROOT = Path(__file__).resolve().parent.parent
 BG = ROOT / "src" / "assets" / "bg" / "cozy-room.webp"
 LOGO = ROOT / "src" / "assets" / "logo.png"
 OUT = ROOT / "src-tauri" / "installer"

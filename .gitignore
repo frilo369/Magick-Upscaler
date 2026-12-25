@@ -8,3 +8,7 @@ src-tauri/gen/
 .DS_Store
 Thumbs.db
 scripts/screenshots/
+AGENTS.md
+CLAUDE.md
+.claude/
+.env*

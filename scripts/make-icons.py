@@ -2,7 +2,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter
 import math
 
-ROOT = Path(r"C:\FriloCode\Magick Upscaler")
+ROOT = Path(__file__).resolve().parent.parent
 ICONS = ROOT / "src-tauri" / "icons"
 LOGO = ROOT / "src" / "assets" / "logo.png"
 

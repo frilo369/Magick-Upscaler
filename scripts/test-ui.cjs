@@ -168,7 +168,7 @@ async function main() {
               models,
               gpus: [{ id: 0, name: "NVIDIA GeForce RTX 5070 Ti", vramTotalMb: 16303, vramUsedMb: 1240, utilizationPct: 14, tempC: 41, driver: "621.47" }],
               gpu: 0,
-              outDir: "C:\\Users\\FrYiLo\\Pictures\\Magick Upscaled",
+              outDir: "C:\\Users\\Player\\Pictures\\Magick Upscaled",
             };
           }
           if (cmd === "system_gpu_stats") {
